@@ -36,4 +36,4 @@ echo "$PREPARE_SHA  $PREFIX/baseline/prepare.py" | sha256sum -c -
 "$PREFIX/venv/bin/python" -c "import sys, torch; assert sys.version.split()[0] == '3.10.20', sys.version; print(sys.version.split()[0], 'torch', torch.__version__)"
 PATH="$PREFIX/venv/bin:$PATH" AR_MANIFESTS="$REPO/manifests" AR_PREPARE_DIR="$PREFIX/baseline" \
   bash "$REPO/scripts/ar-prepare-data.sh"
-echo "ar-native-setup: baseline, environment, data and tokenizer ready under $PREFIX"
+echo "ar-native-setup: baseline and environment under $PREFIX, data and tokenizer in $HOME/.cache/autoresearch"
