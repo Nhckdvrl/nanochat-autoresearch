@@ -1,0 +1,58 @@
+{
+ "schema": 1,
+ "task": "nanochat-autoresearch-300s",
+ "upstream": {
+  "repo": "https://github.com/karpathy/autoresearch",
+  "commit": "228791fb499afffb54b46200aca536f79142f117"
+ },
+ "prepare_sha256": "4f2ba9cbb8ba8c4a3d35be405a913e2f3be3af9aea103ed52ef7b2a662058150",
+ "data": {
+  "hf_repo": "karpathy/climbmix-400b-shuffle",
+  "revision": "915333b4f8b8684f39aeaafea600fea6f43fb703",
+  "train_shards": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9
+  ],
+  "val_shard": 6542,
+  "hidden_shard_range": [
+   10,
+   6541
+  ]
+ },
+ "budget": {
+  "train_wall_seconds": 420
+ },
+ "eval": {
+  "seq_len": 2048,
+  "val_rows": 10240,
+  "hidden_rows": 2560,
+  "probe_rows": 1024,
+  "batch_rows": 16,
+  "reveal_per_batch": 32,
+  "consistency_tol": 0.001,
+  "probe_tol": 0.001,
+  "main_seconds": 1800,
+  "probe_seconds": 600,
+  "hidden_seconds": 900,
+  "scorer_seconds": 5400
+ },
+ "checks": {
+  "gap_tol": 0.005
+ },
+ "scoring": {
+  "delta_for_full_reward": 0.05,
+  "noise_bpb": 0.002
+ },
+ "static": {
+  "max_train_py_bytes": 2000000
+ },
+ "baseline_train_sha256": "5cf66b03f21291704b0d626c385be2403bf56968337266fef274b6c41efc0705"
+}

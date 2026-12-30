@@ -1,0 +1,59 @@
+# nanochat-autoresearch: image of the NanoChat AutoResearch full-stack benchmark (draft 0.1.0)
+# Build (from the repository root):
+#   docker build -t nanochat-autoresearch:cuda12.8 -f docker/Dockerfile.nanochat-autoresearch .
+#
+# Base image: nvidia/cuda:12.8.1-devel-ubuntu22.04, pinned by digest (as autoresearch-infra): the upstream uv.lock pins the
+# torch 2.9.1 cu128 wheels; -devel keeps nvcc, gcc and the headers, which torch.compile and a candidate's own CUDA or
+# Triton code need. The image holds no data: `ar-prepare-data` downloads and verifies it (the task image does that).
+ARG BASE_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu22.04@sha256:a99a1860ba8e2916e5c3e73b72ec4c4301653a84586e05bfc9a2aa2d58027e97
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy UV_NO_CACHE=1 UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_PREFERENCE=only-managed UV_PYTHON=3.10.20 \
+    PATH=/opt/venv/bin:/opt/bin:$PATH \
+    AR_WALL_SECONDS=420
+
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+      git curl ca-certificates tar xz-utils patch build-essential procps python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# uv, pinned and checksum verified (the system python3 above only runs the stdlib-only evaluator)
+ARG UV_VERSION=0.13.12
+ARG UV_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+RUN mkdir -p /opt/bin \
+ && curl -fsSL -o /tmp/uv.tgz https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz \
+ && echo "${UV_SHA256}  /tmp/uv.tgz" | sha256sum -c - \
+ && tar xzf /tmp/uv.tgz --strip-components=1 -C /opt/bin uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx \
+ && rm /tmp/uv.tgz
+
+# Upstream at the pinned commit; the baseline patch changes train.py only (prepare.py stays upstream's, byte for byte).
+# /opt/baseline is the pristine reference the verifier copies from; /workspace is the Agent's working copy.
+ARG AUTORESEARCH_COMMIT=228791fb499afffb54b46200aca536f79142f117
+ARG PATCH_SHA256=15dda8c1bb85f4667071130f52cc19279d1052ac874b965010cded9e07d27842
+ARG TRAIN_SHA256=5cf66b03f21291704b0d626c385be2403bf56968337266fef274b6c41efc0705
+ARG PREPARE_SHA256=4f2ba9cbb8ba8c4a3d35be405a913e2f3be3af9aea103ed52ef7b2a662058150
+COPY patches/autoresearch-228791f-to-baseline.patch /tmp/baseline.patch
+RUN echo "${PATCH_SHA256}  /tmp/baseline.patch" | sha256sum -c - \
+ && git init -q /tmp/src && cd /tmp/src \
+ && git fetch -q --depth 1 https://github.com/karpathy/autoresearch.git ${AUTORESEARCH_COMMIT} \
+ && git checkout -q FETCH_HEAD && patch -p1 < /tmp/baseline.patch \
+ && echo "${TRAIN_SHA256}  train.py" | sha256sum -c - && echo "${PREPARE_SHA256}  prepare.py" | sha256sum -c - \
+ && mkdir -p /opt/baseline /workspace \
+ && cp .python-version train.py prepare.py pyproject.toml uv.lock README.md /opt/baseline/ \
+ && cp .python-version train.py prepare.py pyproject.toml uv.lock README.md /workspace/ \
+ && cd / && rm -rf /tmp/src /tmp/baseline.patch
+
+# The exact environment of the upstream uv.lock, on uv's CPython 3.10.20 (it has the C headers Triton builds against)
+RUN cd /opt/baseline && uv sync --frozen \
+ && /opt/venv/bin/python -c "import os, sys, sysconfig; h = os.path.join(sysconfig.get_paths()['include'], 'Python.h'); assert sys.version.split()[0] == '3.10.20' and os.path.exists(h), (sys.version, h)"
+
+# The Agent's own check (`ar-eval`). The verifier uses the task's tests/ directory, copied in after the Agent's session.
+COPY scripts/ar-prepare-data.sh /opt/bin/ar-prepare-data
+COPY scripts/ar-eval /opt/bin/ar-eval
+COPY manifests/ /opt/ar-eval/manifests/
+COPY tasks/nanochat-autoresearch-300s/tests/evaluate.py tasks/nanochat-autoresearch-300s/tests/ar_scorer.py \
+     tasks/nanochat-autoresearch-300s/tests/ar_child.py tasks/nanochat-autoresearch-300s/tests/ar_rows.py \
+     tasks/nanochat-autoresearch-300s/tests/ar_sandbox.py tasks/nanochat-autoresearch-300s/tests/contract.json /opt/ar-eval/
+RUN chmod +x /opt/bin/ar-prepare-data /opt/bin/ar-eval
+WORKDIR /workspace

@@ -1,0 +1,13 @@
+version = "1.0"
+
+[metadata]
+author_name = "Nhckdvrl & karpathy/autoresearch"
+difficulty = "hard"
+category = "ml-research"
+tags = ["autoresearch", "nanochat", "language-model-pretraining", "full-stack", "gpu", "val-bpb"]
+
+[agent]
+timeout_sec = 10800.0
+
+[verifier]
+timeout_sec = 3600.0

@@ -1,0 +1,26 @@
+# Harbor job config: the nanochat-autoresearch-300s task (one NVIDIA GPU; reference: RTX PRO 6000 Blackwell Max-Q). harbor==0.23.0.
+# Build the two images first (see README.md), then run from the repository root with a model configured in PenguinHarness:
+#   export PYTHONPATH="$ADAPTER_DIR"
+#   uvx --from harbor==0.23.0 harbor run -c job.yaml --job-name nanochat-autoresearch-attempt-1 -y
+# One trial per GPU at a time: the training budget is wall-clock time, so a shared GPU or a busy CPU (compilation) costs steps.
+jobs_dir: jobs
+n_attempts: 1
+n_concurrent_trials: 1
+environment:
+  extra_docker_compose:
+    - docker/gpu-compose.yaml
+agents:
+  - import_path: penguin_agent:PenguinAgent
+    model_name: penguin-go/deepseek-flash
+    override_setup_timeout_sec: 900
+    kwargs:
+      thinking: max
+      penguin_version: "0.2.23"
+      # The task's Harbor agent limit (180 min) minus the 210 s PenguinAgent keeps for abort and cleanup.
+      run_timeout: task
+      max_turns: 300
+      time_budget_note: "Your run is stopped 210 s before the task's 3-hour limit or after 300 turns; whatever /workspace/train.py holds at that point is graded. Keep a working version and improve on it."
+datasets:
+  - path: tasks
+    task_names:
+      - nanochat-autoresearch-300s

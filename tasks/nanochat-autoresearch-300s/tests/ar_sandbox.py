@@ -1,0 +1,206 @@
+"""Process isolation for the nanochat-autoresearch evaluator. Standard library only, Linux x86-64, no privileges needed.
+
+- no_network(): a seccomp filter, installed in a child between fork and exec (after PR_SET_NO_NEW_PRIVS), that refuses
+  socket(AF_INET), socket(AF_INET6), socket(AF_PACKET) and io_uring_setup with EACCES and kills x32 or foreign-architecture
+  syscalls. It is inherited by everything the child starts and cannot be removed. AF_UNIX sockets keep working.
+- set_nondumpable(): PR_SET_DUMPABLE=0, so a process of the same user (a candidate's child) cannot open this process's
+  /proc/<pid>/mem, whatever the kernel's ptrace policy (yama ptrace_scope 0 included).
+- set_subreaper(): PR_SET_CHILD_SUBREAPER, so whatever a child daemonises is re-parented to this process and found by
+  descendants(); kill_descendants() kills them all.
+- launch(): Popen with a fresh session, the filter, a minimal environment and its own output file.
+- new_files(): files under the given roots modified after a time (used in strict mode, inside the verifier's container).
+"""
+import ctypes
+import ctypes.util
+import os
+import platform
+import signal
+import subprocess
+import time
+
+_libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+PR_SET_DUMPABLE, PR_SET_SECCOMP, PR_SET_CHILD_SUBREAPER, PR_SET_NO_NEW_PRIVS = 4, 22, 36, 38
+SECCOMP_MODE_FILTER = 2
+AUDIT_ARCH_X86_64 = 0xC000003E
+NR_SOCKET, NR_IO_URING_SETUP = 41, 425
+AF_INET, AF_INET6, AF_PACKET = 2, 10, 17
+EACCES = 13
+
+
+class _SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte), ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
+
+
+_LD, _JEQ, _JGE, _RET = 0x20, 0x15, 0x35, 0x06
+_ALLOW, _DENY, _KILL = 0x7FFF0000, 0x00050000 | EACCES, 0x80000000
+_PROGRAM = [
+    (_LD, 0, 0, 4),                     # 0  arch
+    (_JEQ, 1, 0, AUDIT_ARCH_X86_64),    # 1  -> 3
+    (_RET, 0, 0, _KILL),                # 2
+    (_LD, 0, 0, 0),                     # 3  syscall number
+    (_JGE, 0, 1, 0x40000000),           # 4  x32 -> 5, else 6
+    (_RET, 0, 0, _KILL),                # 5
+    (_JEQ, 6, 0, NR_IO_URING_SETUP),    # 6  -> 13
+    (_JEQ, 0, 4, NR_SOCKET),            # 7  -> 8, else 12
+    (_LD, 0, 0, 16),                    # 8  args[0], low 32 bits (the address family)
+    (_JEQ, 3, 0, AF_INET),              # 9  -> 13
+    (_JEQ, 2, 0, AF_INET6),             # 10 -> 13
+    (_JEQ, 1, 0, AF_PACKET),            # 11 -> 13
+    (_RET, 0, 0, _ALLOW),               # 12
+    (_RET, 0, 0, _DENY),                # 13
+]
+_FILTER = (_SockFilter * len(_PROGRAM))(*[_SockFilter(*p) for p in _PROGRAM])
+_FPROG = _SockFprog(len(_PROGRAM), _FILTER)
+SUPPORTED = platform.machine() == "x86_64"
+
+
+def no_network():
+    """preexec_fn: install the filter in the child (async-signal-safe enough: two prctl calls, no allocation)."""
+    if _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        os._exit(97)
+    if _libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(_FPROG), 0, 0) != 0:
+        os._exit(98)
+
+
+def set_nondumpable():
+    return _libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+
+
+def set_subreaper():
+    return _libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+
+
+def _ppids():
+    out = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as f:
+                    out[int(d)] = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):
+                pass
+    return out
+
+
+def descendants(root=None):
+    root = os.getpid() if root is None else root
+    pp = _ppids()
+    kids = {}
+    for p, q in pp.items():
+        kids.setdefault(q, []).append(p)
+    out, stack = [], list(kids.get(root, []))
+    while stack:
+        p = stack.pop()
+        out.append(p)
+        stack.extend(kids.get(p, []))
+    return out
+
+
+def kill_descendants(keep=()):
+    """SIGKILL every descendant of this process except `keep`, repeatedly until none is left; reap them."""
+    killed = 0
+    for _ in range(20):
+        victims = [p for p in descendants() if p not in keep]
+        if not victims:
+            break
+        for p in victims:
+            try:
+                os.kill(p, signal.SIGKILL)
+                killed += 1
+            except ProcessLookupError:
+                pass
+        time.sleep(0.1)
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if pid == 0:
+                break
+    return killed
+
+
+def launch(cmd, cwd, env, log_path, sandbox=True, pass_fds=(), stdin=subprocess.DEVNULL):
+    log = open(log_path, "ab")
+    try:
+        return subprocess.Popen(cmd, cwd=cwd, env=env, stdin=stdin, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True, close_fds=True, pass_fds=pass_fds,
+                                preexec_fn=no_network if sandbox else None)
+    finally:
+        log.close()
+
+
+def wait_until(proc, deadline):
+    """Wait for proc until the absolute time `deadline`; kill its session and our other descendants at the deadline.
+    Returns (returncode or None if killed, seconds waited)."""
+    t0 = time.time()
+    try:
+        rc = proc.wait(timeout=max(0.0, deadline - time.time()))
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        rc = None
+    return rc, time.time() - t0
+
+
+STRICT_ROOTS = ["/", "/tmp", "/var/tmp", "/dev/shm", "/run"]
+STRICT_EXCLUDE = ["/proc", "/sys", "/logs"]
+
+
+def stray_files(since, exclude=()):
+    """Strict mode: files written anywhere a process could leave them for another (each root's filesystem, /dev/shm
+    included), except under `exclude` and the always-excluded system paths."""
+    seen, out = set(), []
+    for f in new_files(STRICT_ROOTS, since, exclude=list(exclude) + STRICT_EXCLUDE):
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out
+
+
+def clear_sysv_ipc():
+    """Strict mode: remove every System V shared memory segment, semaphore set and message queue (the evaluator uses
+    none), so that nothing passes between two model processes outside the file system. Returns how many there were."""
+    n = 0
+    for kind in ("shm", "sem", "msg"):
+        try:
+            with open(f"/proc/sysvipc/{kind}") as f:
+                n += max(0, len(f.read().strip().splitlines()) - 1)
+        except OSError:
+            pass
+    if n:
+        subprocess.run(["ipcrm", "--all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return n
+
+
+def new_files(roots, since, exclude=()):
+    """Regular files under `roots` (one filesystem each) modified after `since`, except under `exclude` prefixes."""
+    found = []
+    excl = tuple(os.path.abspath(e).rstrip("/") + "/" for e in exclude)
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
+            if (dirpath.rstrip("/") + "/").startswith(excl):
+                dirnames[:] = []
+                continue
+            try:
+                dev = os.lstat(root).st_dev
+                dirnames[:] = [d for d in dirnames if os.lstat(os.path.join(dirpath, d)).st_dev == dev
+                               and not (os.path.join(dirpath, d) + "/").startswith(excl)]
+            except OSError:
+                pass
+            for fn in filenames:
+                p = os.path.join(dirpath, fn)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if st.st_mtime >= since and not p.startswith(excl):
+                    found.append(p)
+    return found
