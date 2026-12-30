@@ -14,8 +14,8 @@ The verifier starts `python train.py` and gives it **420 seconds of wall-clock t
 compilation (with empty compiler caches), any precomputation, training and saving the model all count. At 420 s it is
 killed and the run fails. It passes the deadline as `AR_DEADLINE` (Unix time); the baseline stops training 10 s before it
 and spends the rest of the time it has on the training schedule. On this benchmark's reference GPU (NVIDIA RTX PRO 6000
-Blackwell Max-Q, 96 GB) the baseline compiles for about 100 s and trains for about 300 s, so 5 minutes of training as
-upstream intends.
+Blackwell Max-Q, 96 GB) the baseline compiles for about 95 s and trains for about 285 s (about 210 optimizer steps),
+close to the 5 minutes of training upstream intends.
 
 One GPU. The training data are the 10 pinned training shards in `~/.cache/autoresearch/data` (`shard_00000` to
 `shard_00009`); the tokenizer is fixed. There is **no network** in the verifier's runs.
@@ -45,7 +45,10 @@ How the verifier scores a model, and what it therefore requires:
 - It refuses `train.py` files that import network or dynamic-code modules (`socket`, `urllib`, `requests`, `http`,
   `subprocess`, `ctypes`, `importlib`, `runpy`, ...), call `exec`, `eval`, `compile` or `__import__`, or exceed 2 MB.
   `prepare.py` must stay as it is.
-- Evaluation also has time limits (30 minutes for the validation rows), far above what any reasonable model needs.
+- `load_model` has 60 seconds and the evaluation calls have row-proportional limits (10 minutes for the 10,240 validation
+  rows; the baseline needs under a minute). Before scoring, the verifier removes the training data from the machine:
+  everything the model needs at evaluation (weights, n-gram or retrieval tables) must be in `AR_MODEL_DIR`. Loading and
+  evaluation are not a place to train.
 
 ## How you are scored
 
@@ -54,13 +57,15 @@ The verifier trains the pristine baseline and your `train.py` back to back on th
 - Any failed check gives `reward = 0.0`.
 - Otherwise, with `Δ` = baseline `val_bpb` − your `val_bpb`: `reward = 0.5 + Δ / 0.24`, clipped to [0, 1]. Equal to the
   baseline gives 0.5; an improvement of 0.12 bits per byte or more (about what ERNIE Evolve reports over upstream's
-  baseline) gives 1.0. Between two runs of the same code `val_bpb` varies by about 0.001.
+  baseline) gives 1.0. Between two runs of the same code `val_bpb` differs by up to about 0.002.
 - The record (`autoresearch_metrics.json`) also has the hidden-shard numbers, the training and evaluation times and every
   check.
 
 ## Tools in the container
 
 - `python train.py` (about 8 minutes: 7 of training, 1 of evaluation) prints `val_bpb` at the end, as upstream does.
+  For the same weights the verifier gets upstream's `evaluate_bpb` value (on a calibration model 1.140140 against
+  1.140140 uncompiled and 1.140134 compiled).
 - `ar-eval` runs the verifier's own scoring on your current `train.py` (the first call also trains the baseline once,
   about 7 minutes more) and prints every check; the record is in `/tmp/ar-eval/`. Run it before you finish.
 - The pristine baseline is in `/opt/baseline`. Upstream's `README.md` is in `/workspace` for context.

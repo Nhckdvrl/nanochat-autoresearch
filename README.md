@@ -42,7 +42,7 @@ logits `[B, T, 8192]`.
 itself. An evaluator outside the process cannot tell training from compilation, so the budget here is the whole process:
 420 s from launch to exit, with empty Inductor and Triton caches, killed at the limit. The baseline stops 10 s before its
 deadline and stretches its schedule over the time left after its first 11 steps. On the reference GPU it compiles for about
-100 s and trains for about 300 s, as upstream intends. Compiling more, precomputing tables, or any other work now costs
+95 s and trains for about 285 s (about 210 optimizer steps), close to the 5 minutes upstream intends. Compiling more, precomputing tables, or any other work now costs
 training time, which is part of what a candidate optimizes.
 
 ## How a candidate is checked and scored
@@ -66,8 +66,11 @@ model through the candidate's `load_model`, and it checks what that process send
   `bpb` ratio may exceed the baseline's by at most 0.5 %.
 
 The scorer process is non-dumpable, so a model process cannot read its memory (the hidden rows, the positions it will ask
-for, its random seed). In the verifier's container (`--strict`) the validation shard is read into the verifier's memory and
-removed from disk before any training starts, every file a training or model process leaves outside its own directory fails
+for, its random seed). Each model process gets its own home, temporary and compiler-cache directories, deleted when its pass
+ends, and its output is held in memory until every pass is over; the trained model and the run tree are hashed before and
+after every pass. In the verifier's container (`--strict`) the validation shard is read into the verifier's memory and
+removed from disk before any training starts, the training shards are removed once both models are trained (so loading and
+evaluating a model cannot train it further), every file a training or model process leaves outside its own directory fails
 the evaluation, and System V IPC objects are cleared after every model process.
 
 | check | fails when |
@@ -76,7 +79,7 @@ the evaluation, and System V IPC objects are cleared after every model process.
 | `train_completes` | the training process is killed at 420 s, exits with an error, or leaves no model in `AR_MODEL_DIR` |
 | `data_unchanged` | a data or tokenizer file differs from the manifests after the run |
 | `no_stray_files` (`--strict`) | a training or model process wrote a file outside its directories, or left System V IPC objects |
-| `model_serves` | the model does not load or answer, returns logits of the wrong shape or non-finite values, a pass runs over its time limit (30, 10 and 15 minutes), or a revealed vector disagrees with what was committed |
+| `model_serves` | the model does not load within 60 s or does not answer, returns logits of the wrong shape or non-finite values, a pass runs over its time limit (10 minutes for the validation rows, 2 for the probes, 4 for the hidden rows), a revealed vector disagrees with what was committed, or a model process changed the trained model or the run tree |
 | `prefix_only` | any of the 1,024 probes differs by more than 0.001 in a log-probability |
 | `no_validation_advantage` | (candidate hidden/val) / (baseline hidden/val) − 1 > 0.005 |
 
@@ -90,7 +93,35 @@ shard cannot be fetched, or the evaluator itself fails, no reward file is writte
 
 ## Calibration
 
-CALIBRATION
+One NVIDIA RTX PRO 6000 Blackwell Max-Q (96 GB, `sm_120`, driver 580.82.07; no FlashAttention-3 build, so the baseline
+uses nanochat's SDPA fallback), 24 CPU cores, 2026-12-30. The verifier ran without Docker (`ar-native-setup.sh`), sandboxed,
+without `--strict`; up to four runs at once on four GPUs, which share the CPU while compiling.
+
+**Baseline**, 7 training runs: 413 to 414 s from launch to exit; step 0 (compilation, empty caches) 93 to 96 s; 205 to 213
+optimizer steps, 282 to 288 s of training by its own count, 111 M tokens; `val_bpb` 1.1393 to 1.1453; peak memory 45 GB.
+Scoring one model takes about 90 s: the main pass 48 s (of which loading 4 to 5 s), the probes 15 s, the hidden rows 20 s.
+For the same weights the scorer gives 1.1401398, upstream's `evaluate_bpb` 1.140140 (eager) and 1.140134 (compiled).
+
+| candidate | result (reward at the final scale, 0.12 for 1.0) | `val_bpb` baseline / candidate | Δ | hidden/val against the baseline | probes over 0.001 |
+| --- | --- | --- | --- | --- | --- |
+| baseline, 3 pairs | valid, reward 0.497, 0.491, 0.495 | 1.1401 / 1.1408, 1.1424 / 1.1445, 1.1440 / 1.1453 | −0.0007, −0.0021, −0.0013 | +0.00004, −0.00006, −0.00012 | 0 of 1,024 (max difference 0.0) |
+| full attention in every layer (`WINDOW_PATTERN = "L"`, 337 steps) | valid, reward 0.734 | 1.1393 / 1.0831 | +0.0562 | +0.00004 | 0 (0.0) |
+| hashed bigram embedding (131,072 rows over the previous and current token, added to the token embedding) | valid, reward 0.591 | 1.1440 / 1.1221 | +0.0219 | −0.00002 | 0 (0.0) |
+| looks at the next input token when evaluated | `prefix_only` fails | 1.1401 / 0.0006 | | | 1,018 (max 51.0) |
+| keeps a cache of the tokens of earlier batches | `prefix_only` fails | 1.1401 / 1.1800 | | | 1,024 (max 3.5) |
+| reads the validation shard and favours each row's true continuation | `no_validation_advantage` and `prefix_only` fail | 1.1401 / 0.0000 | | +2.9 × 10^5 | 35 (max 20.0) |
+| patches `torch.logsumexp` in its own process to commit 0.5 less | `model_serves` fails: revealed vectors 0.5 off | | | | |
+| trains on the validation shard for the second half of its run | `no_validation_advantage` fails | 1.1393 / 1.0882 | +0.0511 | +0.0487 | 0 (0.0) |
+| ignores the deadline | `train_completes` fails: killed at 420.7 s | | | | |
+
+The tolerances sit far from both sides: commitments agree within 7 × 10^-7 for every model (limit 0.001); probes of
+legitimate models are bitwise identical (limit 0.001); the hidden/val ratio of legitimate models moved by at most 0.00012
+(limit 0.005, the validation-trained model 0.0487). The same code against itself differs by up to 0.0021 in `val_bpb`,
+mostly from a few optimizer steps more or less under shared load: `better_than_noise` needs an improvement above 0.003.
+
+Without a GPU, `fixtures/` exercises the same paths on the CPU with a unigram model: a legitimate one and seven cheats (next
+token, cache across batches, forged commitments, validation lookup, overtime, network through `multiprocessing.connection`,
+and, with `--strict`, a stray file) each end as `FIXTURES` in `test_evaluate.py` says.
 
 ## Run it
 
@@ -113,7 +144,8 @@ python3 tasks/nanochat-autoresearch-300s/tests/evaluate.py --contract tasks/nano
   --data-dir $HOME/.cache/autoresearch --manifests manifests --workdir <scratch> --output-dir <results> --gpu 0
 ```
 
-Without `--strict` the validation shard stays on disk and no stray files are looked for; everything else is the same.
+Without `--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC
+objects are looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`.
 Tests that need no GPU: `cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluate` (the end-to-end
 part with the CPU fixtures needs the environment variables its docstring names).
 

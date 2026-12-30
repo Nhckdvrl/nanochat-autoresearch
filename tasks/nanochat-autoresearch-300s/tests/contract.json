@@ -50,7 +50,7 @@
  },
  "scoring": {
   "delta_for_full_reward": 0.12,
-  "noise_bpb": 0.002
+  "noise_bpb": 0.003
  },
  "static": {
   "max_train_py_bytes": 2000000
