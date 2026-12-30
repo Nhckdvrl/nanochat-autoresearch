@@ -39,16 +39,17 @@
   "reveal_per_batch": 32,
   "consistency_tol": 0.001,
   "probe_tol": 0.001,
-  "main_seconds": 1800,
-  "probe_seconds": 600,
-  "hidden_seconds": 900,
-  "scorer_seconds": 5400
+  "main_seconds": 600,
+  "probe_seconds": 120,
+  "hidden_seconds": 240,
+  "scorer_seconds": 5400,
+  "load_seconds": 60
  },
  "checks": {
   "gap_tol": 0.005
  },
  "scoring": {
-  "delta_for_full_reward": 0.05,
+  "delta_for_full_reward": 0.12,
   "noise_bpb": 0.002
  },
  "static": {

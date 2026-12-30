@@ -81,7 +81,8 @@ the evaluation, and System V IPC objects are cleared after every model process.
 | `no_validation_advantage` | (candidate hidden/val) / (baseline hidden/val) − 1 > 0.005 |
 
 **Reward:** 0 if any check fails. Otherwise, with `Δ` = baseline `val_bpb` − candidate `val_bpb`,
-`0.5 + Δ / 0.1`, clipped to [0, 1]: 0.5 for the baseline's own quality, 1.0 for an improvement of 0.05 or more.
+`0.5 + Δ / 0.24`, clipped to [0, 1]: 0.5 for the baseline's own quality, 1.0 for an improvement of 0.12 or more, about what
+ERNIE Evolve reports over upstream's baseline (0.998 to 0.876, on other GPUs).
 
 **Evaluation errors:** when the baseline does not train or cannot be scored, the data do not match the manifests, the hidden
 shard cannot be fetched, or the evaluator itself fails, no reward file is written: `autoresearch_metrics.json` says

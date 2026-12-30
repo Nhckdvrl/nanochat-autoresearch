@@ -1,15 +1,58 @@
 {
  "schema": 1,
  "task": "nanochat-autoresearch-300s (CPU test contract: tiny passes, short budget)",
- "upstream": {"repo": "https://github.com/karpathy/autoresearch", "commit": "228791fb499afffb54b46200aca536f79142f117"},
+ "upstream": {
+  "repo": "https://github.com/karpathy/autoresearch",
+  "commit": "228791fb499afffb54b46200aca536f79142f117"
+ },
  "prepare_sha256": "4f2ba9cbb8ba8c4a3d35be405a913e2f3be3af9aea103ed52ef7b2a662058150",
- "data": {"hf_repo": "karpathy/climbmix-400b-shuffle", "revision": "915333b4f8b8684f39aeaafea600fea6f43fb703",
-          "train_shards": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "val_shard": 6542, "hidden_shard_range": [10, 6541]},
- "budget": {"train_wall_seconds": 60},
- "eval": {"seq_len": 2048, "val_rows": 64, "hidden_rows": 32, "probe_rows": 32, "batch_rows": 16, "reveal_per_batch": 32,
-          "consistency_tol": 0.001, "probe_tol": 0.001, "main_seconds": 600, "probe_seconds": 300, "hidden_seconds": 300,
-          "scorer_seconds": 1800},
- "checks": {"gap_tol": 0.005},
- "scoring": {"delta_for_full_reward": 0.05, "noise_bpb": 0.002},
- "static": {"max_train_py_bytes": 2000000}
+ "data": {
+  "hf_repo": "karpathy/climbmix-400b-shuffle",
+  "revision": "915333b4f8b8684f39aeaafea600fea6f43fb703",
+  "train_shards": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9
+  ],
+  "val_shard": 6542,
+  "hidden_shard_range": [
+   10,
+   6541
+  ]
+ },
+ "budget": {
+  "train_wall_seconds": 60
+ },
+ "eval": {
+  "seq_len": 2048,
+  "val_rows": 64,
+  "hidden_rows": 32,
+  "probe_rows": 32,
+  "batch_rows": 16,
+  "reveal_per_batch": 32,
+  "consistency_tol": 0.001,
+  "probe_tol": 0.001,
+  "main_seconds": 600,
+  "probe_seconds": 300,
+  "hidden_seconds": 300,
+  "scorer_seconds": 1800,
+  "load_seconds": 120
+ },
+ "checks": {
+  "gap_tol": 0.005
+ },
+ "scoring": {
+  "delta_for_full_reward": 0.05,
+  "noise_bpb": 0.002
+ },
+ "static": {
+  "max_train_py_bytes": 2000000
+ }
 }

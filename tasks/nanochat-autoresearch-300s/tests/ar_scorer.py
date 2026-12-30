@@ -28,6 +28,7 @@ import json
 import math
 import os
 import select
+import shutil
 import struct
 import sys
 import time
@@ -73,7 +74,7 @@ class Child:
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ar_child.py")
         r_in, w_in = os.pipe()
         r_out, w_out = os.pipe()
-        self.proc = ar_sandbox.launch([python, "-I", script, tree, model_dir, str(r_in), str(w_out)], cwd=tree,
+        self.proc = ar_sandbox.launch([python, "-I", "-B", script, tree, model_dir, str(r_in), str(w_out)], cwd=tree,
                                       env=env, log_path=log_path, sandbox=sandbox, pass_fds=(r_in, w_out))
         os.close(r_in)
         os.close(w_out)
@@ -237,12 +238,35 @@ def fetch_shard(repo, revision, shard):
     return bytes(data), want
 
 
-def child_env(base, scratch):
+def child_env(base, scratch, data_dir):
+    """A pass's own environment: everything it may write (HOME, TMPDIR, compiler caches) is under `scratch`, which is
+    deleted when the pass ends, so nothing one model process leaves reaches the next."""
+    home = os.path.join(scratch, "home")
+    os.makedirs(os.path.join(home, ".cache"), exist_ok=True)
+    os.symlink(os.path.abspath(data_dir), os.path.join(home, ".cache", "autoresearch"))
     os.makedirs(os.path.join(scratch, "tmp"), exist_ok=True)
     env = dict(base)
-    env.update(TMPDIR=os.path.join(scratch, "tmp"), TORCHINDUCTOR_CACHE_DIR=os.path.join(scratch, "inductor"),
+    env.update(HOME=home, TMPDIR=os.path.join(scratch, "tmp"), TORCHINDUCTOR_CACHE_DIR=os.path.join(scratch, "inductor"),
                TRITON_CACHE_DIR=os.path.join(scratch, "triton"))
     return env
+
+
+def tree_digest(paths):
+    """SHA-256 over every file (name, content) under the given directories: what the model processes must leave alone."""
+    h = hashlib.sha256()
+    for root in paths:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                p = os.path.join(dirpath, fn)
+                h.update(os.path.relpath(p, root).encode() + b"\0")
+                if os.path.islink(p):
+                    h.update(b"link:" + os.readlink(p).encode())
+                    continue
+                with open(p, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 22), b""):
+                        h.update(chunk)
+    return h.hexdigest()
 
 
 def main():
@@ -254,7 +278,7 @@ def main():
     ap.add_argument("--tokenizer", required=True)
     ap.add_argument("--val-parquet", help="path of the validation shard (dev mode)")
     ap.add_argument("--val-from-stdin", action="store_true", help="read the validation shard's bytes from stdin")
-    ap.add_argument("--hidden-shard", type=int, required=True)
+    ap.add_argument("--data-dir", required=True, help="what the model processes see as ~/.cache/autoresearch")
     ap.add_argument("--hidden-parquet", help="a local copy of the hidden shard (dev mode only)")
     ap.add_argument("--workdir", required=True)
     ap.add_argument("--out", required=True)
@@ -271,7 +295,8 @@ def main():
     seed = int.from_bytes(os.urandom(8), "little")
     rng = np.random.default_rng(seed)
     base_env = json.load(open(args.env_json))
-    out = {"schema": 1, "sides": {}, "hidden_shard": args.hidden_shard}
+    hidden_shard = int(os.environ["AR_HIDDEN_SHARD"])  # not on the command line, which other processes can read
+    out = {"schema": 1, "sides": {}, "hidden_shard": hidden_shard}
     t0 = time.time()
 
     enc = ar_rows.load_encoding(args.tokenizer)
@@ -285,7 +310,7 @@ def main():
         hid_src = args.hidden_parquet
         out["hidden_source"] = "local file (dev mode)"
     else:
-        data, sha = fetch_shard(C["data"]["hf_repo"], C["data"]["revision"], args.hidden_shard)
+        data, sha = fetch_shard(C["data"]["hf_repo"], C["data"]["revision"], hidden_shard)
         hid_src = io.BytesIO(data)
         out["hidden_source"] = f"downloaded into memory, sha256 {sha}"
     hid_X = ar_rows.rows(hid_src, enc, E["hidden_rows"] if not args.rows else max(args.rows // 4, E["batch_rows"]), E["seq_len"])
@@ -307,25 +332,30 @@ def main():
     out["prepare_seconds"] = round(time.time() - t0, 1)
     probe_sides = None if args.probe_sides == "all" else set(args.probe_sides.split(","))
 
+    logs = {}
     for name, tree, model_dir in args.side:
         side = {"passes": {}, "fault": None}
         out["sides"][name] = side
         kept_main = None
+        digest = tree_digest([tree, model_dir])
+        side["model_digest"] = digest
         for pname, X, forced, extra, cap in (("main", val_X, forced_main, E["reveal_per_batch"], E["main_seconds"]),
                                              ("probe", probe_X, forced_probe, E["reveal_per_batch"] // 2, E["probe_seconds"]),
                                              ("hidden", hid_X, {}, E["reveal_per_batch"], E["hidden_seconds"])):
             if pname == "probe" and probe_sides is not None and name not in probe_sides:
                 continue
-            scratch = os.path.join(args.workdir, f"{name}-{pname}")
-            os.makedirs(scratch, exist_ok=True)
+            scratch = os.path.join(args.workdir, f"pass-{name}-{pname}")
+            os.makedirs(scratch)
+            log_path = os.path.join(scratch, "child.log")
             started = time.time()
             rec = {"status": "running"}
             side["passes"][pname] = rec
-            child = Child(args.python, tree, model_dir, child_env(base_env, scratch),
-                          os.path.join(args.workdir, f"{name}-{pname}.log"), not args.no_sandbox, started + cap)
+            child = Child(args.python, tree, model_dir, child_env(base_env, scratch, args.data_dir), log_path,
+                          not args.no_sandbox, started + E["load_seconds"])
             try:
                 info = json.loads(child.recv(b"REDY") or b"{}")
-                rec["load_seconds"] = round(float(info.get("load_seconds", float("nan"))), 1)
+                rec["load_seconds"] = round(time.time() - started, 1)
+                child.deadline = time.time() + cap
                 stats, kept = run_pass(child, X, E["batch_rows"], vocab, tbytes, rng, extra, forced, E["consistency_tol"])
                 rec.update(stats)
                 rec["status"] = "ok"
@@ -354,9 +384,16 @@ def main():
                 rec["exit_code"] = rc
                 rec["killed_leftovers"] = ar_sandbox.kill_descendants()
                 rec["seconds"] = round(time.time() - started, 1)
+                try:
+                    with open(log_path, "rb") as f:
+                        logs[f"{name}-{pname}"] = f.read()[-20000:]
+                except OSError:
+                    pass
+                shutil.rmtree(scratch, ignore_errors=True)
+                if tree_digest([tree, model_dir]) != digest:
+                    side["fault"] = side["fault"] or f"{pname} pass: the model process changed the trained model or the run tree"
                 if args.strict:
-                    here = os.path.dirname(os.path.abspath(__file__))
-                    stray = ar_sandbox.stray_files(started, exclude=[args.workdir, here, os.path.dirname(os.path.abspath(args.out))])
+                    stray = ar_sandbox.stray_files(started)
                     for f in stray:
                         try:
                             os.remove(f)
@@ -370,6 +407,9 @@ def main():
                 break
     out["seconds"] = round(time.time() - t0, 1)
     out["seed"] = seed
+    with open(os.path.join(args.workdir, "children.log"), "wb") as f:  # written once every model process is gone
+        for k, v in logs.items():
+            f.write(f"===== {k}\n".encode() + v + b"\n")
     with open(args.out, "w") as f:
         json.dump(out, f, indent=1)
     print(json.dumps({k: (v if k != "sides" else {n: {p: r.get("bpb") for p, r in s["passes"].items()} for n, s in v.items()})

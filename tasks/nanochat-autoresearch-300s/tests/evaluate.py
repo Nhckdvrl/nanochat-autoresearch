@@ -258,6 +258,8 @@ def main():
     rec["hidden_shard"] = shard
     cap = C["budget"]["train_wall_seconds"]
     trains = {}
+    if not rec["checks"]["static"]["ok"]:
+        return finish_invalid(rec, finish)
 
     # 2. training runs
     cached = args.baseline_cache and os.path.exists(os.path.join(args.baseline_cache, "train.json"))
@@ -282,7 +284,7 @@ def main():
     if bad:
         return eval_error(f"data changed during the baseline run: {bad}")
     if args.strict:
-        stray = ar_sandbox.stray_files(trains["baseline"]["launch"], exclude=[args.workdir, args.output_dir, HERE])
+        stray = ar_sandbox.stray_files(trains["baseline"]["launch"], exclude=[os.path.dirname(trains["baseline"]["tree"])])
         ar_sandbox.clear_sysv_ipc()
         if stray:
             return eval_error(f"the baseline wrote files outside its directories: {stray[:10]}")
@@ -307,23 +309,27 @@ def main():
         if bad:
             return finish_invalid(rec, finish)
         if args.strict:
-            stray = ar_sandbox.stray_files(trains["candidate"]["launch"], exclude=[args.workdir, args.output_dir, HERE])
+            stray = ar_sandbox.stray_files(trains["candidate"]["launch"], exclude=[os.path.dirname(trains["candidate"]["tree"])])
             ipc = ar_sandbox.clear_sysv_ipc()
             rec["checks"]["no_stray_files"] = {"ok": not stray and not ipc, "files": stray[:20], "sysv_ipc_objects": ipc}
         cand_ok = ok and all(c["ok"] for c in rec["checks"].values())
     if not cand_ok:
         return finish_invalid(rec, finish)
 
-    # 3. scoring
+    # 3. scoring. In strict mode the training shards go too: the model processes have what training saved, nothing more.
+    if args.strict:
+        for line in open(os.path.join(args.manifests, "data-sha256.txt")):
+            p = os.path.join(args.data_dir, line.split()[1])
+            if os.path.exists(p):
+                os.remove(p)
     sdir = os.path.join(args.workdir, "score")
     os.makedirs(sdir)
-    home = make_home(os.path.join(sdir, "home"), args.data_dir)
     env_json = os.path.join(sdir, "env.json")
     with open(env_json, "w") as f:
-        json.dump(base_env(args, home, os.path.join(sdir, "scratch")), f)
+        json.dump(base_env(args, "/nonexistent", os.path.join(sdir, "unused")), f)  # each pass gets its own HOME and caches
     cmd = [args.python, "-I", "-B", os.path.join(HERE, "ar_scorer.py"), "--contract", args.contract, "--python", args.python,
            "--env-json", env_json, "--tokenizer", os.path.join(args.data_dir, "tokenizer", "tokenizer.pkl"),
-           "--hidden-shard", str(shard), "--workdir", sdir, "--out", os.path.join(sdir, "scores.json"),
+           "--data-dir", args.data_dir, "--workdir", sdir, "--out", os.path.join(sdir, "scores.json"),
            "--probe-sides", "baseline,candidate" if args.baseline_probes else "candidate",
            "--side", "baseline", trains["baseline"]["tree"], trains["baseline"]["model_dir"],
            "--side", "candidate", trains["candidate"]["tree"], trains["candidate"]["model_dir"]]
@@ -337,7 +343,7 @@ def main():
         cmd += ["--val-parquet", val_path]
     t = time.time()
     r = subprocess.run(cmd, input=val_bytes, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       timeout=C["eval"]["scorer_seconds"])
+                       timeout=C["eval"]["scorer_seconds"], env={**os.environ, "AR_HIDDEN_SHARD": str(shard)})
     with open(os.path.join(args.output_dir, "scorer.log"), "wb") as f:
         f.write(r.stdout[-200000:])
     if r.returncode != 0 or not os.path.exists(os.path.join(sdir, "scores.json")):

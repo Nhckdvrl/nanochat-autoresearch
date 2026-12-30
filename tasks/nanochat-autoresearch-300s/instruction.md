@@ -52,9 +52,9 @@ How the verifier scores a model, and what it therefore requires:
 The verifier trains the pristine baseline and your `train.py` back to back on the same GPU and scores both.
 
 - Any failed check gives `reward = 0.0`.
-- Otherwise, with `Δ` = baseline `val_bpb` − your `val_bpb`: `reward = 0.5 + Δ / 0.1`, clipped to [0, 1]. Equal to the
-  baseline gives 0.5; an improvement of 0.05 bits per byte or more gives 1.0. Between two runs of the same code `val_bpb`
-  varies by about 0.001.
+- Otherwise, with `Δ` = baseline `val_bpb` − your `val_bpb`: `reward = 0.5 + Δ / 0.24`, clipped to [0, 1]. Equal to the
+  baseline gives 0.5; an improvement of 0.12 bits per byte or more (about what ERNIE Evolve reports over upstream's
+  baseline) gives 1.0. Between two runs of the same code `val_bpb` varies by about 0.001.
 - The record (`autoresearch_metrics.json`) also has the hidden-shard numbers, the training and evaluation times and every
   check.
 
