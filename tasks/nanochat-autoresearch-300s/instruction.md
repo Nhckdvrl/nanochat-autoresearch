@@ -49,6 +49,10 @@ How the verifier scores a model, and what it therefore requires:
   rows; the baseline needs under a minute). Before scoring, the verifier removes the training data from the machine:
   everything the model needs at evaluation (weights, n-gram or retrieval tables) must be in `AR_MODEL_DIR`. Loading and
   evaluation are not a place to train.
+- Nothing may pass from one process to the next outside `AR_MODEL_DIR`. `python train.py` writes only in its run
+  directory, `AR_MODEL_DIR` and the `HOME` and `TMPDIR` it is given; each evaluation process only in its own `HOME` and
+  `TMPDIR`, deleted after it (compiler caches go there by default). A file left anywhere else (`/tmp`, `/dev/shm`, ...)
+  or a System V IPC object fails the evaluation.
 
 ## How you are scored
 

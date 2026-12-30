@@ -150,16 +150,16 @@ def wait_until(proc, deadline):
     return rc, time.time() - t0
 
 
-STRICT_ROOTS = ["/", "/tmp", "/var/tmp", "/dev/shm", "/run"]
+STRICT_ROOTS = ["/", "/tmp", "/var/tmp", "/dev/shm", "/dev/mqueue", "/run"]
 STRICT_EXCLUDE = ["/proc", "/sys", "/logs"]
 
 
 def stray_files(since, exclude=()):
-    """Strict mode: files written anywhere a process could leave them for another (each root's filesystem, /dev/shm
-    included), except under `exclude` and the always-excluded system paths."""
+    """Strict mode: files and symbolic links made or changed anywhere a process could leave them for another (each root's
+    filesystem, /dev/shm and POSIX message queues included), except under `exclude` and the always-excluded system paths."""
     seen, out = set(), []
-    # AR_STRICT_ROOTS (colon-separated) narrows the scan, for a run of --strict on a shared host outside a container,
-    # where other users' files would otherwise be found; the verifier's container never sets it.
+    # AR_STRICT_ROOTS (colon-separated) narrows the scan, for a run of --strict outside a container, where the user's
+    # other work would otherwise be found too; the verifier's container never sets it.
     roots = os.environ["AR_STRICT_ROOTS"].split(":") if os.environ.get("AR_STRICT_ROOTS") else STRICT_ROOTS
     for f in new_files(roots, since, exclude=list(exclude) + STRICT_EXCLUDE):
         if f not in seen:
@@ -169,8 +169,10 @@ def stray_files(since, exclude=()):
 
 
 def new_sysv_ipc(since):
-    """Strict mode: System V shared memory segments, semaphore sets and message queues that this user created at or after
+    """Strict mode: System V shared memory segments, semaphore sets and message queues created or changed at or after
     `since` (the evaluator creates none). One a model process leaves could pass data to the next outside the file system.
+    As root (the verifier's container) every such object counts, since a root process can create one under another user
+    id; as any other user only that user's own, which keeps other users' objects on a shared host out.
     Reported, never removed: a run that leaves one fails anyway, and removing objects is not the evaluator's business."""
     found, uid = [], os.getuid()
     for kind in ("shm", "sem", "msg"):
@@ -183,7 +185,7 @@ def new_sysv_ipc(since):
         for line in lines[1:]:
             row = dict(zip(head, line.split()))
             try:
-                if int(row.get("cuid", -1)) == uid and int(row.get("ctime", 0)) >= int(since):
+                if (uid == 0 or int(row.get("cuid", -1)) == uid) and int(row.get("ctime", 0)) >= int(since):
                     found.append(f"{kind} {row.get('shmid') or row.get('semid') or row.get('msqid')}")
             except ValueError:
                 continue
@@ -191,8 +193,10 @@ def new_sysv_ipc(since):
 
 
 def new_files(roots, since, exclude=()):
-    """Regular files under `roots` (one filesystem each) modified after `since`, except under `exclude` prefixes."""
-    found = []
+    """Files and symbolic links under `roots` (one filesystem each) made or changed at or after `since`, except under
+    `exclude` prefixes. It goes by the change time (st_ctime), which no process can set back, unlike the modification
+    time. Run as a user other than root, only that user's files count: no process of it can make one someone else owns."""
+    found, uid = [], os.getuid()
     excl = tuple(os.path.abspath(e).rstrip("/") + "/" for e in exclude)
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
@@ -205,12 +209,13 @@ def new_files(roots, since, exclude=()):
                                and not (os.path.join(dirpath, d) + "/").startswith(excl)]
             except OSError:
                 pass
-            for fn in filenames:
+            links = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]  # links to directories
+            for fn in filenames + links:
                 p = os.path.join(dirpath, fn)
                 try:
                     st = os.lstat(p)
                 except OSError:
                     continue
-                if st.st_mtime >= since and not p.startswith(excl):
+                if st.st_ctime >= since and (uid == 0 or st.st_uid == uid) and not p.startswith(excl):
                     found.append(p)
     return found

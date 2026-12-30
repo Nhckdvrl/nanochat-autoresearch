@@ -38,6 +38,7 @@ FIXTURES = {
     "network": (False, "train_completes"),
 }
 if STRICT:
+    FIXTURES["lookup"] = (False, "model_serves")  # the validation shard is off the disk before its load_model reads it
     FIXTURES["stray"] = (False, "no_stray_files")
 
 
@@ -87,9 +88,25 @@ class Sandbox(unittest.TestCase):
             t = time.time()
             os.makedirs(os.path.join(d, "skip"))
             open(os.path.join(d, "a"), "w").close()
+            open(os.path.join(d, "old"), "w").close()
+            os.utime(os.path.join(d, "old"), (0, 0))  # set back: found by its change time
+            os.symlink("/usr", os.path.join(d, "link"))  # a link to a directory carries data in its target
             open(os.path.join(d, "skip", "b"), "w").close()
             found = ar_sandbox.new_files([d], t - 1, exclude=[os.path.join(d, "skip")])
-            self.assertEqual(found, [os.path.join(d, "a")])
+            self.assertEqual(sorted(found), [os.path.join(d, n) for n in ("a", "link", "old")])
+
+    @unittest.skipUnless(shutil.which("ipcmk") and shutil.which("ipcrm"), "needs ipcmk and ipcrm (util-linux)")
+    def test_new_sysv_ipc(self):
+        import re
+        import time
+        t = time.time() - 1
+        out = subprocess.run(["ipcmk", "-M", "4096"], capture_output=True, text=True).stdout
+        shmid = re.search(r"(\d+)\s*$", out.strip()).group(1)
+        try:
+            self.assertIn(f"shm {shmid}", ar_sandbox.new_sysv_ipc(t))
+            self.assertNotIn(f"shm {shmid}", ar_sandbox.new_sysv_ipc(time.time() + 2))
+        finally:
+            subprocess.run(["ipcrm", "-m", shmid])
 
 
 @unittest.skipUnless(PY and DATA and BASELINE and MANIFESTS, "set AR_TEST_PYTHON, AR_TEST_DATA, AR_TEST_BASELINE, AR_TEST_MANIFESTS")
@@ -121,6 +138,8 @@ class EndToEnd(unittest.TestCase):
             cmd.append("--strict")
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         shutil.rmtree(data, ignore_errors=True)
+        if name == "stray" and os.path.exists("/dev/shm/ar-stray-test-file"):  # the evaluator reports it, never removes it
+            os.remove("/dev/shm/ar-stray-test-file")
         rec = json.load(open(os.path.join(out, "autoresearch_metrics.json")))
         failed = sorted(k for k, v in rec["checks"].items() if not v["ok"])
         self.results[name] = {"status": rec["status"], "valid": rec["valid"], "failed": failed, "faults": rec["faults"],
