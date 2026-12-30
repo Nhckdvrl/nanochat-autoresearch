@@ -158,26 +158,36 @@ def stray_files(since, exclude=()):
     """Strict mode: files written anywhere a process could leave them for another (each root's filesystem, /dev/shm
     included), except under `exclude` and the always-excluded system paths."""
     seen, out = set(), []
-    for f in new_files(STRICT_ROOTS, since, exclude=list(exclude) + STRICT_EXCLUDE):
+    # AR_STRICT_ROOTS (colon-separated) narrows the scan, for a run of --strict on a shared host outside a container,
+    # where other users' files would otherwise be found; the verifier's container never sets it.
+    roots = os.environ["AR_STRICT_ROOTS"].split(":") if os.environ.get("AR_STRICT_ROOTS") else STRICT_ROOTS
+    for f in new_files(roots, since, exclude=list(exclude) + STRICT_EXCLUDE):
         if f not in seen:
             seen.add(f)
             out.append(f)
     return out
 
 
-def clear_sysv_ipc():
-    """Strict mode: remove every System V shared memory segment, semaphore set and message queue (the evaluator uses
-    none), so that nothing passes between two model processes outside the file system. Returns how many there were."""
-    n = 0
+def new_sysv_ipc(since):
+    """Strict mode: System V shared memory segments, semaphore sets and message queues that this user created at or after
+    `since` (the evaluator creates none). One a model process leaves could pass data to the next outside the file system.
+    Reported, never removed: a run that leaves one fails anyway, and removing objects is not the evaluator's business."""
+    found, uid = [], os.getuid()
     for kind in ("shm", "sem", "msg"):
         try:
             with open(f"/proc/sysvipc/{kind}") as f:
-                n += max(0, len(f.read().strip().splitlines()) - 1)
+                lines = f.read().strip().splitlines()
         except OSError:
-            pass
-    if n:
-        subprocess.run(["ipcrm", "--all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return n
+            continue
+        head = lines[0].split() if lines else []
+        for line in lines[1:]:
+            row = dict(zip(head, line.split()))
+            try:
+                if int(row.get("cuid", -1)) == uid and int(row.get("ctime", 0)) >= int(since):
+                    found.append(f"{kind} {row.get('shmid') or row.get('semid') or row.get('msqid')}")
+            except ValueError:
+                continue
+    return found
 
 
 def new_files(roots, since, exclude=()):

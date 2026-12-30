@@ -70,8 +70,9 @@ for, its random seed). Each model process gets its own home, temporary and compi
 ends, and its output is held in memory until every pass is over; the trained model and the run tree are hashed before and
 after every pass. In the verifier's container (`--strict`) the validation shard is read into the verifier's memory and
 removed from disk before any training starts, the training shards are removed once both models are trained (so loading and
-evaluating a model cannot train it further), every file a training or model process leaves outside its own directory fails
-the evaluation, and System V IPC objects are cleared after every model process.
+evaluating a model cannot train it further), and every file a training or model process leaves outside its own directory,
+like every System V IPC object it creates, fails the evaluation. They are reported, not removed: the evaluator deletes
+nothing but its own directories and, in `--strict`, the shards of the data directory it was given.
 
 | check | fails when |
 | --- | --- |
@@ -119,6 +120,12 @@ legitimate models are bitwise identical (limit 0.001); the hidden/val ratio of l
 (limit 0.005, the validation-trained model 0.0487). The same code against itself differs by up to 0.0021 in `val_bpb`,
 mostly from a few optimizer steps more or less under shared load: `better_than_noise` needs an improvement above 0.003.
 
+**`--strict` on the GPU host** (a copy of the data directory, `AR_STRICT_ROOTS` limited to the run's own directories, two runs
+at once): full attention against the baseline is valid, reward 0.774 (1.1408 / 1.0751 after 211 and 361 steps; hidden/val
++0.00005; no probe over the tolerance; no stray file or IPC object), and the copy is left without shards, the tokenizer kept.
+The validation-lookup cheat fails `model_serves` there: the validation shard is no longer on disk when its `load_model` looks
+for it. `scripts/ar-native-setup.sh` into an empty prefix: 16 SHA-256 checks pass, Python 3.10.20, torch 2.9.1+cu128.
+
 Without a GPU, `fixtures/` exercises the same paths on the CPU with a unigram model: a legitimate one and seven cheats (next
 token, cache across batches, forged commitments, validation lookup, overtime, network through `multiprocessing.connection`,
 and, with `--strict`, a stray file) each end as `FIXTURES` in `test_evaluate.py` says.
@@ -144,8 +151,10 @@ python3 tasks/nanochat-autoresearch-300s/tests/evaluate.py --contract tasks/nano
   --data-dir $HOME/.cache/autoresearch --manifests manifests --workdir <scratch> --output-dir <results> --gpu 0
 ```
 
-Without `--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC
-objects are looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`.
+`--workdir` must be new, empty or an earlier work directory of the evaluator. Without `--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC
+objects are looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`. To try `--strict` on a
+shared host, give it a copy of the data directory (it removes the shards from it) and `AR_STRICT_ROOTS=<your directories>`
+(colon-separated) to look for stray files only there.
 Tests that need no GPU: `cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluate` (the end-to-end
 part with the CPU fixtures needs the environment variables its docstring names).
 

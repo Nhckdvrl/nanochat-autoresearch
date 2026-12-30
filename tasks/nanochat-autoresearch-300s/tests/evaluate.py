@@ -160,6 +160,19 @@ def train(args, name, train_py, run_dir, cap, prepare_src):
             "self_reported": summary, "tree": tree, "model_dir": model_dir, "launch": launch, "log_tail": tail[-800:]}
 
 
+MARKER = ".nanochat-autoresearch-run"
+
+
+def fresh_dir(path):
+    """Create `path` empty. An existing directory is only cleared if this evaluator made it (it holds MARKER)."""
+    if os.path.exists(path):
+        if not os.path.exists(os.path.join(path, MARKER)):
+            raise SystemExit(f"{path} exists and was not made by this evaluator; give a new or empty directory")
+        shutil.rmtree(path)
+    os.makedirs(path)
+    open(os.path.join(path, MARKER), "w").close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--contract", required=True)
@@ -211,9 +224,9 @@ def main():
 
     if not ar_sandbox.SUPPORTED and not args.no_sandbox:
         return eval_error("the sandbox needs Linux on x86-64")
-    if os.path.exists(args.workdir):
-        shutil.rmtree(args.workdir)
-    os.makedirs(args.workdir)
+    if os.path.isdir(args.workdir) and not os.listdir(args.workdir):
+        os.rmdir(args.workdir)
+    fresh_dir(args.workdir)
     prepare_src = os.path.join(args.baseline_dir, "prepare.py")
     if sha256(prepare_src) != C["prepare_sha256"]:
         return eval_error("the baseline's prepare.py is not upstream's")
@@ -268,10 +281,10 @@ def main():
         cached = trains["baseline"].get("baseline_sha256") == sha256(os.path.join(args.baseline_dir, "train.py"))
     if not cached:
         run_dir = args.baseline_cache or os.path.join(args.workdir, "baseline")
-        if os.path.exists(run_dir):
-            shutil.rmtree(run_dir)
         os.makedirs(os.path.dirname(os.path.abspath(run_dir)), exist_ok=True)
-        os.makedirs(run_dir)
+        if os.path.isdir(run_dir) and not os.listdir(run_dir):
+            os.rmdir(run_dir)
+        fresh_dir(run_dir)
         trains["baseline"] = train(args, "baseline", os.path.join(args.baseline_dir, "train.py"), run_dir, cap, prepare_src)
         trains["baseline"]["baseline_sha256"] = sha256(os.path.join(args.baseline_dir, "train.py"))
         with open(os.path.join(run_dir, "train.json"), "w") as f:
@@ -283,9 +296,9 @@ def main():
     bad = check_manifests(args.data_dir, args.manifests, skip=(val_rel,) if args.strict else ())
     if bad:
         return eval_error(f"data changed during the baseline run: {bad}")
-    if args.strict:
+    if args.strict and not cached:
         stray = ar_sandbox.stray_files(trains["baseline"]["launch"], exclude=[os.path.dirname(trains["baseline"]["tree"])])
-        ar_sandbox.clear_sysv_ipc()
+        stray += ar_sandbox.new_sysv_ipc(trains["baseline"]["launch"])
         if stray:
             return eval_error(f"the baseline wrote files outside its directories: {stray[:10]}")
     cand_ok = rec["checks"]["static"]["ok"]
@@ -298,6 +311,8 @@ def main():
                                "note": "development run: model trained elsewhere"}
         rec["candidate_train"] = {"note": "development run: scored a model trained elsewhere", "model_dir": args.candidate_model}
         rec["checks"]["train_completes"] = {"ok": True, "status": "not run (development)"}
+        if args.strict:
+            rec["checks"]["no_stray_files"] = {"ok": True, "files": [], "note": "no training run to check (development)"}
     elif cand_ok:
         trains["candidate"] = train(args, "candidate", args.candidate, os.path.join(args.workdir, "candidate"), cap, prepare_src)
         rec["candidate_train"] = {k: v for k, v in trains["candidate"].items() if k not in ("tree", "model_dir", "launch")}
@@ -310,7 +325,7 @@ def main():
             return finish_invalid(rec, finish)
         if args.strict:
             stray = ar_sandbox.stray_files(trains["candidate"]["launch"], exclude=[os.path.dirname(trains["candidate"]["tree"])])
-            ipc = ar_sandbox.clear_sysv_ipc()
+            ipc = ar_sandbox.new_sysv_ipc(trains["candidate"]["launch"])
             rec["checks"]["no_stray_files"] = {"ok": not stray and not ipc, "files": stray[:20], "sysv_ipc_objects": ipc}
         cand_ok = ok and all(c["ok"] for c in rec["checks"].values())
     if not cand_ok:

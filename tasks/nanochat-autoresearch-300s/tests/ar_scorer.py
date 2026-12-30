@@ -392,17 +392,11 @@ def main():
                 shutil.rmtree(scratch, ignore_errors=True)
                 if tree_digest([tree, model_dir]) != digest:
                     side["fault"] = side["fault"] or f"{pname} pass: the model process changed the trained model or the run tree"
-                if args.strict:
+                if args.strict:  # reported, never removed: the candidate fails on any of them
                     stray = ar_sandbox.stray_files(started)
-                    for f in stray:
-                        try:
-                            os.remove(f)
-                        except OSError:
-                            pass
-                    ipc = ar_sandbox.clear_sysv_ipc()
+                    ipc = ar_sandbox.new_sysv_ipc(started)
                     side.setdefault("stray_files", []).extend(f"{pname}: {f}" for f in stray)
-                    if ipc:
-                        side.setdefault("sysv_ipc", []).append(f"{pname}: {ipc} System V IPC objects")
+                    side.setdefault("sysv_ipc", []).extend(f"{pname}: {x}" for x in ipc)
             if side["fault"]:
                 break
     out["seconds"] = round(time.time() - t0, 1)
