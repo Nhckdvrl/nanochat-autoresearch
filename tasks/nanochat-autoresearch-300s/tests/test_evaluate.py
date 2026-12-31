@@ -43,6 +43,26 @@ if STRICT:
 
 
 class Static(unittest.TestCase):
+    def test_time_lost_to_load(self):
+        def log(slow):
+            lines = ["step 00000 (0.0%) | loss: 9.0 | dt: 95000ms"] + [
+                f"step {s:05d} ({s / 2:.1f}%) | loss: 4.0 | lrm: 1.00 | dt: {3000 if s in slow else 1430 + s % 7}ms"
+                for s in range(1, 211)]
+            return "\r".join(lines) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "train.log")
+            with open(p, "w") as f:
+                f.write(log(set()))
+            lost, stepped = evaluate.time_lost_to_load(p)
+            self.assertLess(abs(lost), 0.01 * stepped)
+            with open(p, "w") as f:
+                f.write(log(set(range(100, 141))))  # 41 steps at about twice the time: another job on the GPU
+            lost, stepped = evaluate.time_lost_to_load(p)
+            self.assertGreater(lost, 0.05 * stepped)
+            with open(p, "w") as f:
+                f.write("unigram counted in 3.1s\n")
+            self.assertEqual(evaluate.time_lost_to_load(p)[0], 0.0)
+
     def test_fixtures_and_rules(self):
         with open(os.path.join(HERE, "fixtures", "unigram_train.py")) as f:
             ok = f.read()
@@ -95,6 +115,20 @@ class Sandbox(unittest.TestCase):
             open(os.path.join(d, "skip", "b"), "w").close()
             found = ar_sandbox.new_files([d], t - 1, exclude=[os.path.join(d, "skip")])
             self.assertEqual(sorted(found), [os.path.join(d, n) for n in ("a", "link", "old")])
+
+    def test_stop_other_processes(self):
+        with open("/proc/1/comm") as f:
+            container_root = os.getuid() == 0 and f.read().strip() not in ("systemd", "init")
+        if not container_root:  # a host, or not root: it must refuse
+            with self.assertRaises(RuntimeError):
+                ar_sandbox.stop_other_processes()
+            return
+        if os.environ.get("AR_TEST_STOP") != "1":
+            self.skipTest("root in a container: set AR_TEST_STOP=1 to let this test stop every other process in it")
+        left = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        stopped = ar_sandbox.stop_other_processes()
+        self.assertIn(left.pid, [s["pid"] for s in stopped])
+        self.assertEqual(left.wait(timeout=10), -9)
 
     @unittest.skipUnless(shutil.which("ipcmk") and shutil.which("ipcrm"), "needs ipcmk and ipcrm (util-linux)")
     def test_new_sysv_ipc(self):

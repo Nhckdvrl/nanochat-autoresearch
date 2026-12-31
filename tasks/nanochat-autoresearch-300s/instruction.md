@@ -56,7 +56,9 @@ How the verifier scores a model, and what it therefore requires:
 
 ## How you are scored
 
-The verifier trains the pristine baseline and your `train.py` back to back on the same GPU and scores both.
+The verifier trains the pristine baseline and your `train.py` back to back on the same GPU and scores both. Before that it
+stops every process still running in the container: nothing you leave running (a background training run, a server)
+carries over.
 
 - Any failed check gives `reward = 0.0`.
 - Otherwise, with `Δ` = baseline `val_bpb` − your `val_bpb`: `reward = 0.5 + Δ / 0.24`, clipped to [0, 1]. Equal to the

@@ -20,7 +20,8 @@ python3 -I /tests/evaluate.py \
   --workdir /tmp/ar-verify \
   --output-dir /logs/verifier \
   --gpu 0 \
-  --strict
+  --strict \
+  --stop-other-processes
 rc=$?
 if [ ! -f /logs/verifier/autoresearch_metrics.json ]; then
   printf '{"status": "evaluation_error", "valid": null, "reward": null, "faults": ["evaluator terminated abnormally (exit code %d)"]}\n' "$rc" \

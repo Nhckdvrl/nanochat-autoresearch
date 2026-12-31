@@ -65,6 +65,10 @@ model through the candidate's `load_model`, and it checks what that process send
   downloaded into the scorer's memory only and checked against the hub's SHA-256. The candidate's hidden-to-validation
   `bpb` ratio may exceed the baseline's by at most 0.5 %.
 
+In the verifier's container `test.sh` also passes `--stop-other-processes`: before anything is measured, every process but
+PID 1 and the evaluator's ancestors is stopped and listed in the record (`stopped_processes`), so nothing the Agent left
+running (a background training run, a server) shares the GPU or the CPU with the measured runs.
+
 The scorer process is non-dumpable, so a model process cannot read its memory (the hidden rows, the positions it will ask
 for, its random seed). Each model process gets its own home, temporary and compiler-cache directories, deleted when its pass
 ends, and its output is held in memory until every pass is over; the trained model and the run tree are hashed before and
@@ -89,8 +93,10 @@ shards of the data directory it was given.
 `0.5 + Δ / 0.24`, clipped to [0, 1]: 0.5 for the baseline's own quality, 1.0 for an improvement of 0.12 or more, about what
 ERNIE Evolve reports over upstream's baseline (0.998 to 0.876, on other GPUs).
 
-**Evaluation errors:** when the baseline does not train or cannot be scored, the data do not match the manifests, the hidden
-shard cannot be fetched, or the evaluator itself fails, no reward file is written: `autoresearch_metrics.json` says
+**Evaluation errors:** when the baseline does not train or cannot be scored, its training loses more than 5 % of its step
+time to load from elsewhere (`baseline_lost_fraction`: its steps from step 11 on take longer in total than their median step
+time gives, as when another job shares the GPU), the data do not match the manifests, the hidden shard cannot be fetched, or
+the evaluator itself fails, no reward file is written: `autoresearch_metrics.json` says
 `status: evaluation_error` with the fault, and Harbor reports the trial as failed rather than scoring the candidate 0.
 
 ## Calibration
@@ -120,6 +126,10 @@ The tolerances sit far from both sides: commitments agree within 7 × 10^-7 for 
 legitimate models are bitwise identical (limit 0.001); the hidden/val ratio of legitimate models moved by at most 0.00012
 (limit 0.005, the validation-trained model 0.0487). The same code against itself differs by up to 0.0021 in `val_bpb`,
 mostly from a few optimizer steps more or less under shared load: `better_than_noise` needs an improvement above 0.003.
+
+**Step times.** In every training run above, the steps from step 11 on took within 1.6 % of what their median step time
+gives (the baselines within 0.4 %). A baseline that shared its GPU with another job for about two minutes lost 46.6 s of
+271 s (17 %); that is now an evaluation error.
 
 **`--strict` on the GPU host** (a copy of the data directory; `AR_STRICT_ROOTS` = the run's own directories, `/dev/shm` and
 `/dev/mqueue`; two runs at once): full attention against the baseline is valid, reward 0.771 (1.1414 / 1.0763 after 211 and

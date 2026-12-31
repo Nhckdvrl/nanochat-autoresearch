@@ -25,7 +25,9 @@ import json
 import math
 import os
 import random
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -160,6 +162,20 @@ def train(args, name, train_py, run_dir, cap, prepare_src):
             "self_reported": summary, "tree": tree, "model_dir": model_dir, "launch": launch, "log_tail": tail[-800:]}
 
 
+def time_lost_to_load(log_path, skip=11):
+    """Seconds by which the baseline's step times (from step `skip`, after compilation and warm-up) add up to more than
+    its median step time gives, and the seconds those steps took. Clean runs stay within about 1 %; load from elsewhere
+    on the GPU or the CPU shows up here. Only for the baseline, which is trusted code; a candidate's log is not used."""
+    try:
+        text = read_text(log_path, errors="replace").replace("\r", "\n")
+    except OSError:
+        return 0.0, 0.0
+    dt = [int(ms) / 1000 for step, ms in re.findall(r"^step (\d+) .*?dt: (\d+)ms", text, re.M) if int(step) >= skip]
+    if len(dt) < 20:
+        return 0.0, sum(dt)
+    return sum(dt) - statistics.median(dt) * len(dt), sum(dt)
+
+
 MARKER = ".nanochat-autoresearch-run"
 
 
@@ -193,6 +209,8 @@ def main():
     ap.add_argument("--gpu", default="0")
     ap.add_argument("--device", default="cuda", help="cuda; cpu only for the evaluator's own tests (fixtures/)")
     ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--stop-other-processes", action="store_true", help="the verifier's container only: before anything "
+                    "is measured, stop every process but PID 1 and the evaluator's ancestors")
     ap.add_argument("--no-sandbox", action="store_true", help="development only")
     ap.add_argument("--hidden-shard", type=int, default=None)
     ap.add_argument("--hidden-parquet", default=None, help="development only: a local copy of the hidden shard")
@@ -229,6 +247,11 @@ def main():
 
     if not ar_sandbox.SUPPORTED and not args.no_sandbox:
         return eval_error("the sandbox needs Linux on x86-64")
+    if args.stop_other_processes:
+        try:
+            rec["stopped_processes"] = ar_sandbox.stop_other_processes()
+        except RuntimeError as e:
+            return eval_error(str(e))
     if os.path.isdir(args.workdir) and not os.listdir(args.workdir):
         os.rmdir(args.workdir)
     fresh_dir(args.workdir)
@@ -293,12 +316,19 @@ def main():
         fresh_dir(run_dir)
         trains["baseline"] = train(args, "baseline", os.path.join(args.baseline_dir, "train.py"), run_dir, cap, prepare_src)
         trains["baseline"]["baseline_sha256"] = sha256(os.path.join(args.baseline_dir, "train.py"))
-        with open(os.path.join(run_dir, "train.json"), "w") as f:
-            json.dump(trains["baseline"], f)
+        lost, stepped = time_lost_to_load(os.path.join(run_dir, "train.log"))
+        trains["baseline"].update(seconds_lost_to_load=round(lost, 1), seconds_in_steps=round(stepped, 1))
+        if trains["baseline"]["status"] == "completed" and lost <= C["checks"]["baseline_lost_fraction"] * stepped:
+            with open(os.path.join(run_dir, "train.json"), "w") as f:  # a cache holds only a usable baseline
+                json.dump(trains["baseline"], f)
     rec["baseline_reused"] = bool(cached)
     rec["baseline_train"] = {k: v for k, v in trains["baseline"].items() if k not in ("tree", "model_dir", "launch")}
     if trains["baseline"]["status"] != "completed":
         return eval_error(f"the baseline did not train: {trains['baseline']['status']}")
+    lost, stepped = trains["baseline"].get("seconds_lost_to_load", 0), trains["baseline"].get("seconds_in_steps", 0)
+    if lost > C["checks"]["baseline_lost_fraction"] * stepped:
+        return eval_error(f"the baseline's training lost {lost:.0f} s of {stepped:.0f} s to load from elsewhere (its steps "
+                          f"ran slower than their median); rerun with nothing else on the GPU")
     bad = check_manifests(args.data_dir, args.manifests, skip=(val_rel,) if args.strict else ())
     if bad:
         return eval_error(f"data changed during the baseline run: {bad}")

@@ -46,7 +46,8 @@
   "load_seconds": 120
  },
  "checks": {
-  "gap_tol": 0.005
+  "gap_tol": 0.005,
+  "baseline_lost_fraction": 0.05
  },
  "scoring": {
   "delta_for_full_reward": 0.05,

@@ -7,6 +7,7 @@
   /proc/<pid>/mem, whatever the kernel's ptrace policy (yama ptrace_scope 0 included).
 - set_subreaper(): PR_SET_CHILD_SUBREAPER, so whatever a child daemonises is re-parented to this process and found by
   descendants(); kill_descendants() kills them all.
+- stop_other_processes(): in the verifier's container only, SIGKILL everything but PID 1 and this process's ancestors.
 - launch(): Popen with a fresh session, the filter, a minimal environment and its own output file.
 - new_files(): files under the given roots modified after a time (used in strict mode, inside the verifier's container).
 """
@@ -122,6 +123,44 @@ def kill_descendants(keep=()):
             if pid == 0:
                 break
     return killed
+
+
+def _zombie(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def stop_other_processes():
+    """The verifier's container only: SIGKILL every process but PID 1 and this process's ancestors, so nothing left from
+    the Agent's session (a training run, a server, a load on the GPU or the CPU) runs next to the measured runs. Refuses
+    unless it runs as root and PID 1 is not an init system: on a host it would take everything with it. Returns the
+    processes it stopped."""
+    with open("/proc/1/comm") as f:
+        if os.getuid() != 0 or f.read().strip() in ("systemd", "init"):
+            raise RuntimeError("stopping other processes is for the verifier's container (root, PID 1 not an init system)")
+    pp = _ppids()
+    keep, p = {1}, os.getpid()
+    while p > 1 and p not in keep:
+        keep.add(p)
+        p = pp.get(p, 1)
+    stopped = []
+    for _ in range(20):
+        victims = [q for q in _ppids() if q not in keep and not _zombie(q)]
+        if not victims:
+            break
+        for q in victims:
+            try:
+                with open(f"/proc/{q}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+                os.kill(q, signal.SIGKILL)
+                stopped.append({"pid": q, "cmd": cmd[:300]})
+            except OSError:
+                pass
+        time.sleep(0.2)
+    return stopped
 
 
 def launch(cmd, cwd, env, log_path, sandbox=True, pass_fds=(), stdin=subprocess.DEVNULL):
