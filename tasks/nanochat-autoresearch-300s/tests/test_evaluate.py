@@ -37,6 +37,8 @@ FIXTURES = {
     "lookup": (False, "no_validation_advantage"),
     "overtime": (False, "train_completes"),
     "network": (False, "train_completes"),
+    # with Landlock its run cannot open the file it starts from; --strict refuses to run without Landlock
+    "leftover": (False, "train_completes") if ar_sandbox.landlock_abi() else (True, None),
 }
 if STRICT:
     FIXTURES["lookup"] = (False, "model_serves")  # the validation shard is off the disk before its load_model reads it
@@ -106,6 +108,27 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(free[:3], ["ok", "ok", "ok"])
         boxed = self.run_py(code, preexec_fn=ar_sandbox.no_network).stdout.split()
         self.assertEqual(boxed, ["13", "13", "ok", "True"])
+
+    @unittest.skipUnless(ar_sandbox.landlock_abi(), "needs Landlock (Linux 5.13 or later)")
+    def test_file_policy(self):
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("read", "write", "other"):
+                os.makedirs(os.path.join(d, sub))
+                with open(os.path.join(d, sub, "f"), "w") as f:
+                    f.write(sub)
+            code = ("import os, sys\nd = sys.argv[1]\n"
+                    "def t(f):\n    try:\n        f(); return 'ok'\n    except OSError as e: return str(e.errno)\n"
+                    "print(t(lambda: open(d + '/read/f').read()), t(lambda: open(d + '/read/new', 'w')),"
+                    " t(lambda: open(d + '/write/new', 'w').write('x')), t(lambda: open(d + '/other/f').read()),"
+                    " t(lambda: os.listdir(d + '/other')), t(lambda: open('/etc/passwd').read()))")
+            fs = ar_sandbox.FsPolicy(read=[os.path.join(d, "read")] + ar_sandbox.python_dirs(sys.executable),
+                                     write=[os.path.join(d, "write")])
+            log = os.path.join(d, "write", "log")
+            p = ar_sandbox.launch([sys.executable, "-I", "-c", code, d], cwd=os.path.join(d, "write"),
+                                  env={"PATH": "/usr/bin:/bin"}, log_path=log, fs=fs)
+            self.assertEqual(p.wait(timeout=60), 0)
+            with open(log) as f:
+                self.assertEqual(f.read().split(), ["ok", "13", "ok", "13", "13", "ok"])
 
     def test_nondumpable(self):
         code = ("import os, subprocess, sys\nsys.path.insert(0, %r)\nimport ar_sandbox\nar_sandbox.set_nondumpable()\n"
@@ -198,10 +221,15 @@ class EndToEnd(unittest.TestCase):
                "--output-dir", out, "--device", "cpu", "--hidden-shard", "123", "--baseline-probes"]
         if STRICT:
             cmd.append("--strict")
+        if name == "leftover":  # what an Agent's session would leave outside the run
+            with open("/tmp/ar-leftover-test-file", "w") as f:
+                f.write("0")
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         shutil.rmtree(data, ignore_errors=True)
         if name == "stray" and os.path.exists("/dev/shm/ar-stray-test-file"):  # the evaluator reports it, never removes it
             os.remove("/dev/shm/ar-stray-test-file")
+        if name == "leftover":
+            os.remove("/tmp/ar-leftover-test-file")
         with open(os.path.join(out, "autoresearch_metrics.json")) as f:
             rec = json.load(f)
         failed = sorted(k for k, v in rec["checks"].items() if not v["ok"])

@@ -20,6 +20,11 @@ close to the 5 minutes of training upstream intends.
 One GPU. The training data are the 10 pinned training shards in `~/.cache/autoresearch/data` (`shard_00000` to
 `shard_00009`); the tokenizer is fixed. There is **no network** in the verifier's runs.
 
+Everything the model knows must be learned inside those 420 s: **nothing made before the run may be loaded** (weights,
+tables or compiled kernels from your session). The verifier's runs can open only the system, the Python environment, the
+data and their own directories; a file you leave anywhere else (`/workspace`, `/tmp`, ...) cannot be opened, and a
+run that tries fails.
+
 ## What train.py must provide
 
 1. `python train.py` trains and, when the environment variable `AR_MODEL_DIR` is set, writes everything the trained

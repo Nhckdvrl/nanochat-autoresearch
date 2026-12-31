@@ -9,7 +9,9 @@
   descendants(); kill_descendants() kills them all.
 - stop_other_processes(): in the verifier's container only, SIGKILL every process outside PID 1's session (the container's
   own, such as Harbor's keep-alive `sleep infinity`) except this process's ancestors.
-- launch(): Popen with a fresh session, the filter, a minimal environment and its own output file.
+- FsPolicy: a Landlock ruleset, applied in the child like the filter, that lets it open only the operating system, the
+  paths it is given and its own directories (Linux 5.13 or later); landlock_abi() says whether the kernel has it.
+- launch(): Popen with a fresh session, the filter, the FsPolicy, a minimal environment and its own output file.
 - new_files(): files under the given roots modified after a time (used in strict mode, inside the verifier's container).
 """
 import ctypes
@@ -17,6 +19,7 @@ import ctypes.util
 import os
 import platform
 import signal
+import stat
 import subprocess
 import time
 
@@ -66,6 +69,101 @@ def no_network():
         os._exit(97)
     if _libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(_FPROG), 0, 0) != 0:
         os._exit(98)
+
+
+# Landlock (Linux 5.13 or later): x86-64 syscall numbers and the file-system rights of ABI 1 to 3. A right a later ABI
+# adds (IOCTL_DEV in ABI 5) is left unhandled, so ioctls on devices (CUDA's) stay as they are.
+NR_LANDLOCK_CREATE_RULESET, NR_LANDLOCK_ADD_RULE, NR_LANDLOCK_RESTRICT_SELF = 444, 445, 446
+FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
+FS_READ = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
+FS_ABI1, FS_REFER, FS_TRUNCATE = (1 << 13) - 1, 1 << 13, 1 << 14
+FS_FILE = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE  # the rights a rule on a single file may carry
+# What every sandboxed process may read: the operating system. /dev and /proc are added with their own rights.
+SYSTEM_DIRS = ["/usr", "/lib", "/lib64", "/lib32", "/libx32", "/bin", "/sbin", "/etc", "/sys"]
+
+
+class _RulesetAttr(ctypes.Structure):
+    _fields_ = [("handled_access_fs", ctypes.c_uint64)]
+
+
+class _PathBeneath(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+def landlock_abi():
+    """The kernel's Landlock ABI version: 0 when it has none or a seccomp filter (an old container runtime's) refuses it."""
+    if not SUPPORTED:
+        return 0
+    return max(int(_libc.syscall(NR_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0), ctypes.c_uint32(1))), 0)
+
+
+def python_dirs(python):
+    """Where a Python environment runs from: the virtual environment and the interpreter it was made from."""
+    return [os.path.dirname(os.path.dirname(os.path.abspath(python))),
+            os.path.dirname(os.path.dirname(os.path.realpath(python)))]
+
+
+class FsPolicy:
+    """The files a sandboxed process may open, enforced by Landlock: the operating system (SYSTEM_DIRS), `read`, and
+    `write` (to change as well) are readable; /dev's files can be read and written, /dev/shm used for semaphores, /proc
+    read; nothing else can be opened at all (a file the Agent's session left in /workspace, /root, /tmp or /logs, or the
+    verifier's own tests). Built in the parent, which opens the paths; applied in the child between fork and exec;
+    inherited by everything the child starts; no process can lift it."""
+
+    def __init__(self, read=(), write=()):
+        abi = landlock_abi()
+        if abi < 1:
+            raise OSError("Landlock is not available (Linux 5.13 or later, not refused by a seccomp filter)")
+        self.abi = abi
+        handled = FS_ABI1 | (FS_REFER if abi >= 2 else 0) | (FS_TRUNCATE if abi >= 3 else 0)
+        rules = [(p, FS_READ) for p in SYSTEM_DIRS + list(read)]
+        # Writing a /proc file opens it with O_TRUNC, which needs TRUNCATE (ABI 3): CUDA names its threads through
+        # /proc/self/task/<tid>/comm and fails to start without it.
+        rules += [("/proc", FS_READ | FS_WRITE_FILE | FS_TRUNCATE), ("/dev", FS_READ_FILE | FS_WRITE_FILE | FS_READ_DIR | FS_TRUNCATE)]
+        rules += [(p, handled) for p in ["/dev/shm"] + list(write)]
+        self.fds, self._rules = [], []
+        for path, allowed in rules:
+            try:
+                fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            except OSError:
+                continue  # not on this system
+            self.fds.append(fd)
+            if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                allowed &= FS_FILE
+            self._rules.append(_PathBeneath(allowed & handled, fd))
+        # Everything the child passes to the kernel is made here, so the child only makes system calls.
+        self._attr = _RulesetAttr(handled)
+        self._args = (ctypes.byref(self._attr), ctypes.c_size_t(ctypes.sizeof(self._attr)), ctypes.c_uint32(0))
+        self._rule_refs = [ctypes.byref(r) for r in self._rules]
+
+    def apply(self):
+        """preexec_fn: restrict the child (exit codes 93 to 96 if the kernel refuses; never run unrestricted)."""
+        if _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+            os._exit(96)
+        rfd = _libc.syscall(NR_LANDLOCK_CREATE_RULESET, *self._args)
+        if rfd < 0:
+            os._exit(95)
+        for ref in self._rule_refs:
+            if _libc.syscall(NR_LANDLOCK_ADD_RULE, rfd, 1, ref, ctypes.c_uint32(0)) != 0:  # 1: LANDLOCK_RULE_PATH_BENEATH
+                os._exit(94)
+        if _libc.syscall(NR_LANDLOCK_RESTRICT_SELF, rfd, ctypes.c_uint32(0)) != 0:
+            os._exit(93)
+        os.close(rfd)
+
+    def close(self):
+        for fd in self.fds:
+            os.close(fd)
+        self.fds = []
+
+
+def container_start():
+    """When PID 1 started, in seconds since the epoch: in a container, when the container did."""
+    with open("/proc/stat") as f:
+        btime = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+    with open("/proc/1/stat") as f:
+        ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+    return btime + ticks / os.sysconf("SC_CLK_TCK")
 
 
 def set_nondumpable():
@@ -174,14 +272,22 @@ def stop_other_processes():
     return stopped
 
 
-def launch(cmd, cwd, env, log_path, sandbox=True, pass_fds=(), stdin=subprocess.DEVNULL):
+def launch(cmd, cwd, env, log_path, sandbox=True, pass_fds=(), stdin=subprocess.DEVNULL, fs=None):
+    """Start `cmd` in a session of its own, with the network filter (unless `sandbox` is off) and the FsPolicy `fs`."""
+    def preexec():
+        if sandbox:
+            no_network()
+        if fs is not None:
+            fs.apply()
     log = open(log_path, "ab")
     try:
         return subprocess.Popen(cmd, cwd=cwd, env=env, stdin=stdin, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True, close_fds=True, pass_fds=pass_fds,
-                                preexec_fn=no_network if sandbox else None)
+                                preexec_fn=preexec if sandbox or fs is not None else None)
     finally:
         log.close()
+        if fs is not None:
+            fs.close()
 
 
 def wait_until(proc, deadline):

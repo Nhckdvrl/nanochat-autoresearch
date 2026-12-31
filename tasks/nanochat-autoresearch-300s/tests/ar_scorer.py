@@ -70,12 +70,18 @@ def token_bytes(enc):
 
 
 class Child:
-    def __init__(self, python, tree, model_dir, env, log_path, sandbox, deadline):
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ar_child.py")
+    def __init__(self, python, tree, model_dir, env, log_path, sandbox, deadline, scratch, data_dir):
+        # The model process runs a copy of ar_child.py from its own scratch directory and, with Landlock, can open only
+        # the system, the Python environment, the data, its tree and model (to read) and its scratch directory.
+        script = os.path.join(scratch, "ar_child.py")
+        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ar_child.py"), script)
+        fs = None
+        if sandbox and ar_sandbox.landlock_abi():
+            fs = ar_sandbox.FsPolicy(read=ar_sandbox.python_dirs(python) + [data_dir, tree, model_dir], write=[scratch])
         r_in, w_in = os.pipe()
         r_out, w_out = os.pipe()
         self.proc = ar_sandbox.launch([python, "-I", "-B", script, tree, model_dir, str(r_in), str(w_out)], cwd=tree,
-                                      env=env, log_path=log_path, sandbox=sandbox, pass_fds=(r_in, w_out))
+                                      env=env, log_path=log_path, sandbox=sandbox, pass_fds=(r_in, w_out), fs=fs)
         os.close(r_in)
         os.close(w_out)
         os.set_blocking(w_in, False)
@@ -353,7 +359,7 @@ def main():
             rec = {"status": "running"}
             side["passes"][pname] = rec
             child = Child(args.python, tree, model_dir, child_env(base_env, scratch, args.data_dir), log_path,
-                          not args.no_sandbox, started + E["load_seconds"])
+                          not args.no_sandbox, started + E["load_seconds"], scratch, args.data_dir)
             try:
                 info = json.loads(child.recv(b"REDY") or b"{}")
                 rec["load_seconds"] = round(time.time() - started, 1)

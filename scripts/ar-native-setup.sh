@@ -4,11 +4,12 @@
 #   <prefix>/baseline   karpathy/autoresearch at the pinned commit + the baseline patch (both SHA-256 checked)
 #   <prefix>/venv       the upstream uv.lock environment (uv sync --frozen) on uv's own CPython 3.10.20
 #   data and tokenizer  in $HOME/.cache/autoresearch (where prepare.py looks), checked against manifests/
-# usage: scripts/ar-native-setup.sh <prefix>
-# Then (one GPU, nothing else on it), from the repository root:
+# usage: scripts/ar-native-setup.sh <prefix>          (it can be run again, also after an interruption)
+# Then (one GPU, nothing else on it), from the repository root, with ~/ar as the prefix (see README.md, "Without Docker"):
+#   cp -r ~/ar/baseline ~/ar/tree
 #   python3 tasks/nanochat-autoresearch-300s/tests/evaluate.py --contract tasks/nanochat-autoresearch-300s/tests/contract.json \
-#     --candidate <your train.py> --workspace <its directory> --baseline-dir <prefix>/baseline --python <prefix>/venv/bin/python \
-#     --data-dir $HOME/.cache/autoresearch --manifests manifests --workdir <scratch> --output-dir <results> --gpu <index>
+#     --candidate ~/ar/tree/train.py --workspace ~/ar/tree --baseline-dir ~/ar/baseline --python ~/ar/venv/bin/python \
+#     --data-dir ~/.cache/autoresearch --manifests manifests --workdir ~/ar/work --output-dir ~/ar/results --gpu 0
 set -euo pipefail
 PREFIX=${1:?usage: ar-native-setup.sh <prefix>}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,8 +27,9 @@ if [ ! -f "$PREFIX/baseline/train.py" ]; then
   git -C "$PREFIX/src" fetch -q --depth 1 https://github.com/karpathy/autoresearch.git "$COMMIT"
   git -C "$PREFIX/src" checkout -q FETCH_HEAD
   ( cd "$PREFIX/src" && patch -p1 -s < "$REPO/patches/autoresearch-228791f-to-baseline.patch" )
-  mkdir -p "$PREFIX/baseline"
-  ( cd "$PREFIX/src" && cp .python-version train.py prepare.py pyproject.toml uv.lock README.md "$PREFIX/baseline/" )
+  rm -rf "$PREFIX/baseline.tmp" "$PREFIX/baseline" && mkdir "$PREFIX/baseline.tmp"
+  ( cd "$PREFIX/src" && cp .python-version train.py prepare.py pyproject.toml uv.lock README.md "$PREFIX/baseline.tmp/" )
+  mv "$PREFIX/baseline.tmp" "$PREFIX/baseline"  # all six files or none: an interrupted copy is redone
   rm -rf "$PREFIX/src"
 fi
 echo "$TRAIN_SHA  $PREFIX/baseline/train.py" | sha256sum -c -

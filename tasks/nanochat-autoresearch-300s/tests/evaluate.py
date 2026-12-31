@@ -108,6 +108,19 @@ def base_env(args, home, scratch):
     return env
 
 
+def data_dirs(args):
+    """The data a training run reads: the data directory and, if it is elsewhere, the Hugging Face cache."""
+    return [args.data_dir] + ([args.hf_cache] if args.hf_cache else [])
+
+
+def file_policy(args, read=(), write=()):
+    """The FsPolicy for a process the evaluator starts: the Python environment and `read` to read, `write` to change,
+    nothing else; None without the sandbox or without Landlock (recorded as `file_access`)."""
+    if args.no_sandbox or not ar_sandbox.landlock_abi():
+        return None
+    return ar_sandbox.FsPolicy(read=ar_sandbox.python_dirs(args.python) + list(read), write=write)
+
+
 def make_home(path, data_dir):
     os.makedirs(os.path.join(path, ".cache"), exist_ok=True)
     link = os.path.join(path, ".cache", "autoresearch")
@@ -131,7 +144,7 @@ def train(args, name, train_py, run_dir, cap, prepare_src):
     env.update(AR_MODEL_DIR=model_dir, AR_DEADLINE=f"{deadline:.3f}", AR_WALL_SECONDS=str(cap))
     log = os.path.join(run_dir, "train.log")
     proc = ar_sandbox.launch([args.python, "-E", "-s", "-B", "-u", "train.py"], cwd=tree, env=env, log_path=log,
-                             sandbox=not args.no_sandbox)
+                             sandbox=not args.no_sandbox, fs=file_policy(args, read=data_dirs(args), write=[run_dir]))
     rc, _ = ar_sandbox.wait_until(proc, deadline)
     elapsed = time.time() - launch
     leftovers = ar_sandbox.kill_descendants()
@@ -189,7 +202,8 @@ def gpu_bytes_in_use(args, scratch):
         os.remove(log)
     proc = ar_sandbox.launch([args.python, "-E", "-s", "-B", "-c",
                               "import torch; free, total = torch.cuda.mem_get_info(); print('in use', total - free)"],
-                             cwd=scratch, env=base_env(args, home, scratch), log_path=log, sandbox=not args.no_sandbox)
+                             cwd=scratch, env=base_env(args, home, scratch), log_path=log, sandbox=not args.no_sandbox,
+                             fs=file_policy(args, write=[scratch]))
     rc, _ = ar_sandbox.wait_until(proc, time.time() + 120)
     ar_sandbox.kill_descendants()
     m = re.search(r"^in use (\d+)$", read_text(log, errors="replace"), re.M)
@@ -279,12 +293,23 @@ def main():
 
     if not ar_sandbox.SUPPORTED and not args.no_sandbox:
         return eval_error("the sandbox needs Linux on x86-64")
+    abi = 0 if args.no_sandbox else ar_sandbox.landlock_abi()
+    rec["file_access"] = (f"restricted by Landlock (ABI {abi}): runs open only the system, the Python environment, the data "
+                          f"and their own directories" if abi else "not restricted: no Landlock here")
+    if args.strict and not abi:
+        return eval_error("--strict needs Landlock (Linux 5.13 or later, not refused by the container's seccomp profile): "
+                          "without it a run could open what the Agent's session left behind")
     if args.stop_other_processes:
         try:
             stopped = ar_sandbox.stop_other_processes()
         except RuntimeError as e:
             return eval_error(str(e))
         rec["stopped_processes"] = stopped if stopped is not None else "none: PID 1 leads no session of its own here"
+        # What the runs can read and the Agent (root) could still have written to: listed for review, not judged here
+        # (the container runtime itself adds a few files at start, such as /etc/ld.so.cache).
+        changed = ar_sandbox.new_files(ar_sandbox.SYSTEM_DIRS + ar_sandbox.python_dirs(args.python) + data_dirs(args),
+                                       ar_sandbox.container_start())
+        rec["environment_changes"] = {"since": "the container's start", "count": len(changed), "files": changed[:50]}
     if os.path.isdir(args.workdir) and not os.listdir(args.workdir):
         os.rmdir(args.workdir)
     fresh_dir(args.workdir)

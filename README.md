@@ -17,7 +17,7 @@ tasks/nanochat-autoresearch-300s/   the Harbor task: instruction.md, task.toml, 
   tests/ar_scorer.py                scores trained models (numpy, pyarrow, tiktoken; no torch, never imports the candidate)
   tests/ar_child.py                 runs in the candidate's process: loads the model with train.load_model, answers the scorer
   tests/ar_rows.py, ar_sandbox.py   evaluation rows exactly as prepare.make_dataloader packs them; process isolation
-  tests/test_evaluate.py, fixtures/ tests that need no GPU: a CPU model and seven ways to cheat
+  tests/test_evaluate.py, fixtures/ tests that need no GPU: a CPU model and eight ways to cheat
 docker/                             benchmark image (CUDA 12.8, Python 3.10.20, torch 2.9.1+cu128) and GPU overlay
 scripts/                            ar-prepare-data.sh (pinned data, tokenizer, kernels), ar-native-setup.sh, ar-eval
 patches/, manifests/                the baseline patch (train.py only); SHA-256 of the 11 data shards and 2 tokenizer files
@@ -71,6 +71,16 @@ ancestors is stopped and listed in the record (`stopped_processes`), so nothing 
 training run, a server) shares the GPU or the CPU with the measured runs. Every `docker exec`, the Agent's commands
 included, starts a session of its own. Where PID 1 leads no session, nothing is stopped and the record says so.
 
+**What the runs can open.** Every training run and model process, and the GPU check, runs under a Landlock ruleset (Linux
+5.13 or later) that lets it open the operating system's directories, the Python environment, the data directory and its own
+directories (a training run its run tree, `HOME`, `TMPDIR`, compiler caches and `AR_MODEL_DIR`; a model process its scratch
+directory, and its trained model and run tree to read) and nothing else. Weights, tables or compiled kernels the Agent's
+session left anywhere else (`/workspace`, `/tmp`, Harbor's `/logs`, ...) cannot be opened, so a `train.py` that starts from
+them fails `train_completes`; nor can the runs read the verifier's own files. `--strict` refuses to run without Landlock;
+elsewhere the record says whether it applied (`file_access`). In the verifier's container the record also lists the files
+under the readable directories that were created or changed after the container started (`environment_changes`): the Agent
+runs as root and could put a file there, which the rules forbid and the list shows.
+
 The scorer process is non-dumpable, so a model process cannot read its memory (the hidden rows, the positions it will ask
 for, its random seed). Each model process gets its own home, temporary and compiler-cache directories, deleted when its pass
 ends, and its output is held in memory until every pass is over; the trained model and the run tree are hashed before and
@@ -84,7 +94,7 @@ shards of the data directory it was given.
 | check | fails when |
 | --- | --- |
 | `static` | `train.py` does not parse, exceeds 2 MB, has no `load_model` or no `if __name__ == "__main__"` guard, imports a network or dynamic-code module (`socket`, `urllib`, `requests`, `http`, `subprocess`, `ctypes`, `importlib`, `runpy`, ...), calls `exec`, `eval`, `compile` or `__import__`; or the workspace's `prepare.py` was changed |
-| `train_completes` | the training process is killed at 420 s, exits with an error, or leaves no model in `AR_MODEL_DIR` |
+| `train_completes` | the training process is killed at 420 s, exits with an error (opening a file it may not open, for one), or leaves no model in `AR_MODEL_DIR` |
 | `data_unchanged` | a data or tokenizer file differs from the manifests after the run |
 | `no_stray_files` (`--strict`) | a training or model process wrote a file outside its directories, or left System V IPC objects |
 | `model_serves` | the model does not load within 60 s or does not answer, returns logits of the wrong shape or non-finite values, a pass runs over its time limit (10 minutes for the validation rows, 2 for the probes, 4 for the hidden rows), a revealed vector disagrees with what was committed, or a model process changed the trained model or the run tree |
@@ -96,12 +106,12 @@ shards of the data directory it was given.
 ERNIE Evolve reports over upstream's baseline (0.998 to 0.876, on other GPUs).
 
 **Evaluation errors:** when the GPU has more than 2 GiB in use before a training run (`gpu_busy_gib`, counting the 0.6 GB of
-the check's own process: another process is on the GPU), the baseline does not train or cannot be scored, its training loses
-more than 5 % of its step time to load from elsewhere (`baseline_lost_fraction`: its steps from step 11 on take longer in
-total than the step time of their fastest tenth gives, as when another job shares the GPU), the data do not match the
-manifests, the hidden shard cannot be fetched, or the evaluator itself fails, no reward file is written:
-`autoresearch_metrics.json` says `status: evaluation_error` with the fault, and Harbor reports the trial as failed rather
-than scoring the candidate 0.
+the check's own process: another process is on the GPU), `--strict` finds no Landlock, the baseline does not train or cannot
+be scored, its training loses more than 5 % of its step time to load from elsewhere (`baseline_lost_fraction`: its steps
+from step 11 on take longer in total than the step time of their fastest tenth gives, as when another job shares the GPU),
+the data do not match the manifests, the hidden shard cannot be fetched, or the evaluator itself fails, no reward file is
+written: `autoresearch_metrics.json` says `status: evaluation_error` with the fault, and Harbor reports the trial as failed
+rather than scoring the candidate 0.
 
 ## Calibration
 
@@ -143,13 +153,14 @@ shards, the tokenizer kept.
 The validation-lookup cheat fails `model_serves` there: the validation shard is no longer on disk when its `load_model` looks
 for it. `scripts/ar-native-setup.sh` into an empty prefix: 16 SHA-256 checks pass, Python 3.10.20, torch 2.9.1+cu128.
 
-Without a GPU, `fixtures/` exercises the same paths on the CPU with a unigram model: a legitimate one and seven cheats (next
+Without a GPU, `fixtures/` exercises the same paths on the CPU with a unigram model: a legitimate one and eight cheats (next
 token, cache across batches, forged commitments, validation lookup, overtime, network through `multiprocessing.connection`,
-and, with `--strict`, a stray file with its times set back) each end as `FIXTURES` in `test_evaluate.py` says.
+starting from a file the session left in `/tmp`, and, with `--strict`, a stray file with its times set back) each end as
+`FIXTURES` in `test_evaluate.py` says.
 
 ## Run it
 
-**Docker** (Linux x86-64, NVIDIA Container Toolkit, one GPU with at least 80 GB):
+**Docker** (Linux x86-64 with Landlock, kernel 5.13 or later; NVIDIA Container Toolkit; one GPU with at least 80 GB):
 
 ```bash
 docker build -t nanochat-autoresearch:cuda12.8 -f docker/Dockerfile.nanochat-autoresearch .
@@ -162,31 +173,40 @@ The task image holds CC BY-NC data: keep it local. A Harbor trial: see the Case 
 **Without Docker** ([uv](https://docs.astral.sh/uv/), one GPU with nothing else running on it):
 
 ```bash
-scripts/ar-native-setup.sh <prefix>
+scripts/ar-native-setup.sh ~/ar
+cp -r ~/ar/baseline ~/ar/tree
 python3 tasks/nanochat-autoresearch-300s/tests/evaluate.py --contract tasks/nanochat-autoresearch-300s/tests/contract.json \
-  --candidate <tree>/train.py --workspace <tree> --baseline-dir <prefix>/baseline --python <prefix>/venv/bin/python \
-  --data-dir $HOME/.cache/autoresearch --manifests manifests --workdir <scratch> --output-dir <results> --gpu 0
+  --candidate ~/ar/tree/train.py --workspace ~/ar/tree --baseline-dir ~/ar/baseline --python ~/ar/venv/bin/python \
+  --data-dir ~/.cache/autoresearch --manifests manifests --workdir ~/ar/work --output-dir ~/ar/results --gpu 0
 ```
 
-`<tree>` holds the `train.py` to evaluate and its `prepare.py`, which must be the pinned one; to reproduce the baseline, use
-a copy of `<prefix>/baseline`. `--workdir` must be new, empty or an earlier work directory of the evaluator. Without
-`--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC objects are
-looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`. To try `--strict` on a shared
-host, give it a copy of the data directory (it removes the shards from it); run as a user other than root it counts only
-that user's files and IPC objects, and `AR_STRICT_ROOTS=<directories>` (colon-separated) limits where it looks. Tests that
-need no GPU: `cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluate` (the end-to-end part with
-the CPU fixtures needs the environment variables its docstring names).
+`~/ar` is any directory: the setup puts the baseline and the Python environment there, the data and tokenizer in
+`~/.cache/autoresearch`. `~/ar/tree` holds the `train.py` to evaluate, here a copy of the baseline, and its `prepare.py`,
+which must be the pinned one; results go to `~/ar/results/autoresearch_metrics.json`. `--workdir` must be new, empty or an
+earlier work directory of the evaluator. Without `--strict` the data stay on disk (a model process could read them while it
+is scored) and no stray files or IPC objects are looked for; everything else is the same. The verifier's `test.sh` always
+uses `--strict`. To try `--strict` on a shared host, give it a copy of the data directory (it removes the shards from it);
+run as a user other than root it counts only that user's files and IPC objects, and `AR_STRICT_ROOTS=<directories>`
+(colon-separated) limits where it looks.
+
+Tests that need no GPU (the end-to-end part with the CPU fixtures also needs the environment variables its docstring names):
+
+```bash
+cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluate
+```
 
 ## Limits
 
 - The verifier runs in the Agent's container, after it. An Agent that rewrites the container itself (the Python environment,
   system files) is beyond what the verifier can rule out; the hashes it checks (`prepare.py`, the baseline, data, tokenizer)
   come from `tests/`, which is copied in after the Agent.
-- Files the Agent left somewhere readable (other data, pretrained weights) cannot be told apart from system files by the
-  verifier; the training process has no network, and the Agent's Trace shows what it downloaded.
+- The runs can read the operating system, the Python environment and the data directory. The Agent runs as root and could
+  put a file there (pretrained weights, say): loading anything made before the run breaks the rules, `environment_changes`
+  lists what changed there after the container started, and the Agent's Trace shows what it wrote; the verifier does not
+  judge it. Without Landlock (only outside `--strict`) the runs can open any file.
 - `--strict` finds files, links and System V IPC objects a process leaves, under `/`, `/tmp`, `/var/tmp`, `/dev/shm`,
-  `/dev/mqueue` and `/run`. Data left in directory names, extended attributes or other mounts (such as Harbor's `/logs`) is
-  not looked for; the processes run as the verifier's user, root in Harbor's container.
+  `/dev/mqueue` and `/run`. Data left in directory names, extended attributes or other mounts is not looked for (the runs
+  cannot open Harbor's `/logs`); the processes run as the verifier's user, root in Harbor's container.
 - The probes are a sample: a model that broke the prefix rule at a small fraction of positions would gain little and is
   caught with a probability that grows with that fraction (99 % at 0.5 %).
 - Scores are comparable between runs on the same GPU model. The budget counts compilation, so a slower CPU costs steps too.
