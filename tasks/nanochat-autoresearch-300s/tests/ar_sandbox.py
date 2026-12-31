@@ -7,7 +7,8 @@
   /proc/<pid>/mem, whatever the kernel's ptrace policy (yama ptrace_scope 0 included).
 - set_subreaper(): PR_SET_CHILD_SUBREAPER, so whatever a child daemonises is re-parented to this process and found by
   descendants(); kill_descendants() kills them all.
-- stop_other_processes(): in the verifier's container only, SIGKILL everything but PID 1 and this process's ancestors.
+- stop_other_processes(): in the verifier's container only, SIGKILL every process outside PID 1's session (the container's
+  own, such as Harbor's keep-alive `sleep infinity`) except this process's ancestors.
 - launch(): Popen with a fresh session, the filter, a minimal environment and its own output file.
 - new_files(): files under the given roots modified after a time (used in strict mode, inside the verifier's container).
 """
@@ -125,22 +126,25 @@ def kill_descendants(keep=()):
     return killed
 
 
-def _zombie(pid):
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
-    except (OSError, IndexError):
-        return True
+def _state_and_session(pid):
+    with open(f"/proc/{pid}/stat") as f:
+        rest = f.read().rsplit(")", 1)[1].split()
+    return rest[0], int(rest[3])
 
 
 def stop_other_processes():
-    """The verifier's container only: SIGKILL every process but PID 1 and this process's ancestors, so nothing left from
-    the Agent's session (a training run, a server, a load on the GPU or the CPU) runs next to the measured runs. Refuses
-    unless it runs as root and PID 1 is not an init system: on a host it would take everything with it. Returns the
-    processes it stopped."""
+    """The verifier's container only: SIGKILL every process outside PID 1's session except this process's ancestors, so
+    nothing left from the Agent's session (a training run, a server, a load on the GPU or the CPU) runs next to the
+    measured runs. PID 1's session holds the container's own processes, such as Harbor's keep-alive `sleep infinity`,
+    whose end would stop the container; every `docker exec` (the Agent's commands, the verifier's) starts a session of
+    its own. Refuses unless it runs as root and PID 1 is not an init system: on a host it would take everything with it.
+    Returns the processes it stopped, or None when PID 1 leads no session of its own here, so that the container's own
+    processes cannot be told apart and nothing is stopped."""
     with open("/proc/1/comm") as f:
         if os.getuid() != 0 or f.read().strip() in ("systemd", "init"):
             raise RuntimeError("stopping other processes is for the verifier's container (root, PID 1 not an init system)")
+    if _state_and_session(1)[1] != 1:
+        return None
     pp = _ppids()
     keep, p = {1}, os.getpid()
     while p > 1 and p not in keep:
@@ -148,7 +152,14 @@ def stop_other_processes():
         p = pp.get(p, 1)
     stopped = []
     for _ in range(20):
-        victims = [q for q in _ppids() if q not in keep and not _zombie(q)]
+        victims = []
+        for q in _ppids():
+            try:
+                state, sid = _state_and_session(q)
+            except (OSError, IndexError, ValueError):
+                continue
+            if q not in keep and state != "Z" and sid != 1:
+                victims.append(q)
         if not victims:
             break
         for q in victims:

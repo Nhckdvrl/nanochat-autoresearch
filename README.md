@@ -65,9 +65,11 @@ model through the candidate's `load_model`, and it checks what that process send
   downloaded into the scorer's memory only and checked against the hub's SHA-256. The candidate's hidden-to-validation
   `bpb` ratio may exceed the baseline's by at most 0.5 %.
 
-In the verifier's container `test.sh` also passes `--stop-other-processes`: before anything is measured, every process but
-PID 1 and the evaluator's ancestors is stopped and listed in the record (`stopped_processes`), so nothing the Agent left
-running (a background training run, a server) shares the GPU or the CPU with the measured runs.
+In the verifier's container `test.sh` also passes `--stop-other-processes`: before anything is measured, every process
+outside PID 1's session (the container's own, such as Harbor's keep-alive `sleep infinity`) other than the evaluator's
+ancestors is stopped and listed in the record (`stopped_processes`), so nothing the Agent left running (a background
+training run, a server) shares the GPU or the CPU with the measured runs. Every `docker exec`, the Agent's commands
+included, starts a session of its own. Where PID 1 leads no session, nothing is stopped and the record says so.
 
 The scorer process is non-dumpable, so a model process cannot read its memory (the hidden rows, the positions it will ask
 for, its random seed). Each model process gets its own home, temporary and compiler-cache directories, deleted when its pass

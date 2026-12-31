@@ -210,7 +210,7 @@ def main():
     ap.add_argument("--device", default="cuda", help="cuda; cpu only for the evaluator's own tests (fixtures/)")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--stop-other-processes", action="store_true", help="the verifier's container only: before anything "
-                    "is measured, stop every process but PID 1 and the evaluator's ancestors")
+                    "is measured, stop every process outside PID 1's session but the evaluator's ancestors")
     ap.add_argument("--no-sandbox", action="store_true", help="development only")
     ap.add_argument("--hidden-shard", type=int, default=None)
     ap.add_argument("--hidden-parquet", default=None, help="development only: a local copy of the hidden shard")
@@ -249,9 +249,10 @@ def main():
         return eval_error("the sandbox needs Linux on x86-64")
     if args.stop_other_processes:
         try:
-            rec["stopped_processes"] = ar_sandbox.stop_other_processes()
+            stopped = ar_sandbox.stop_other_processes()
         except RuntimeError as e:
             return eval_error(str(e))
+        rec["stopped_processes"] = stopped if stopped is not None else "none: PID 1 leads no session of its own here"
     if os.path.isdir(args.workdir) and not os.listdir(args.workdir):
         os.rmdir(args.workdir)
     fresh_dir(args.workdir)

@@ -125,10 +125,20 @@ class Sandbox(unittest.TestCase):
             return
         if os.environ.get("AR_TEST_STOP") != "1":
             self.skipTest("root in a container: set AR_TEST_STOP=1 to let this test stop every other process in it")
-        left = subprocess.Popen(["sleep", "300"], start_new_session=True)
-        stopped = ar_sandbox.stop_other_processes()
-        self.assertIn(left.pid, [s["pid"] for s in stopped])
-        self.assertEqual(left.wait(timeout=10), -9)
+        kept = subprocess.Popen(["sleep", "301"])  # in this test's session, which is PID 1's under `docker run`
+        left = subprocess.Popen(["sleep", "300"], start_new_session=True)  # a session of its own, like the Agent's
+        try:
+            stopped = ar_sandbox.stop_other_processes()
+            self.assertIsNotNone(stopped, "PID 1 leads no session of its own in this container")
+            self.assertIn(left.pid, [s["pid"] for s in stopped])
+            self.assertEqual(left.wait(timeout=10), -9)
+            if ar_sandbox._state_and_session(os.getpid())[1] == 1:
+                self.assertIsNone(kept.poll())  # PID 1's session stays
+        finally:
+            for p in (kept, left):
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
 
     @unittest.skipUnless(shutil.which("ipcmk") and shutil.which("ipcrm"), "needs ipcmk and ipcrm (util-linux)")
     def test_new_sysv_ipc(self):
