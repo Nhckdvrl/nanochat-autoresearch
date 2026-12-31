@@ -44,7 +44,8 @@ if STRICT:
 
 class Static(unittest.TestCase):
     def test_fixtures_and_rules(self):
-        ok = open(os.path.join(HERE, "fixtures", "unigram_train.py")).read()
+        with open(os.path.join(HERE, "fixtures", "unigram_train.py")) as f:
+            ok = f.read()
         self.assertEqual(evaluate.static_checks(ok, 2_000_000), [])
         self.assertTrue(any("load_model" in p for p in evaluate.static_checks("print(1)\n", 2_000_000)))
         self.assertTrue(any("guard" in p for p in evaluate.static_checks("def load_model(d):\n    pass\n", 2_000_000)))
@@ -140,7 +141,8 @@ class EndToEnd(unittest.TestCase):
         shutil.rmtree(data, ignore_errors=True)
         if name == "stray" and os.path.exists("/dev/shm/ar-stray-test-file"):  # the evaluator reports it, never removes it
             os.remove("/dev/shm/ar-stray-test-file")
-        rec = json.load(open(os.path.join(out, "autoresearch_metrics.json")))
+        with open(os.path.join(out, "autoresearch_metrics.json")) as f:
+            rec = json.load(f)
         failed = sorted(k for k, v in rec["checks"].items() if not v["ok"])
         self.results[name] = {"status": rec["status"], "valid": rec["valid"], "failed": failed, "faults": rec["faults"],
                               "val_bpb": rec.get("candidate_val_bpb"), "baseline_val_bpb": rec.get("baseline_val_bpb")}

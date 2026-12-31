@@ -153,7 +153,8 @@ python3 tasks/nanochat-autoresearch-300s/tests/evaluate.py --contract tasks/nano
   --data-dir $HOME/.cache/autoresearch --manifests manifests --workdir <scratch> --output-dir <results> --gpu 0
 ```
 
-`--workdir` must be new, empty or an earlier work directory of the evaluator. Without `--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC
+`<tree>` holds the `train.py` to evaluate and its `prepare.py`, which must be the pinned one; to reproduce the baseline, use a
+copy of `<prefix>/baseline`. `--workdir` must be new, empty or an earlier work directory of the evaluator. Without `--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC
 objects are looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`. To try `--strict` on a
 shared host, give it a copy of the data directory (it removes the shards from it); run as a user other than root it counts
 only that user's files and IPC objects, and `AR_STRICT_ROOTS=<directories>` (colon-separated) limits where it looks.

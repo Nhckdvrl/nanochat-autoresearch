@@ -290,11 +290,13 @@ def main():
     args = ap.parse_args()
     ar_sandbox.set_nondumpable()
     ar_sandbox.set_subreaper()
-    C = json.load(open(args.contract))
+    with open(args.contract) as f:
+        C = json.load(f)
     E = C["eval"]
     seed = int.from_bytes(os.urandom(8), "little")
     rng = np.random.default_rng(seed)
-    base_env = json.load(open(args.env_json))
+    with open(args.env_json) as f:
+        base_env = json.load(f)
     hidden_shard = int(os.environ["AR_HIDDEN_SHARD"])  # not on the command line, which other processes can read
     out = {"schema": 1, "sides": {}, "hidden_shard": hidden_shard}
     t0 = time.time()

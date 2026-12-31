@@ -54,7 +54,7 @@ def sha256(path):
 def check_manifests(data_dir, manifests, skip=()):
     bad = []
     for name in ("data-sha256.txt", "tokenizer-sha256.txt"):
-        for line in open(os.path.join(manifests, name)):
+        for line in read_text(os.path.join(manifests, name)).splitlines():
             want, rel = line.split()
             if rel in skip:
                 continue
@@ -163,6 +163,11 @@ def train(args, name, train_py, run_dir, cap, prepare_src):
 MARKER = ".nanochat-autoresearch-run"
 
 
+def read_text(path, **kw):
+    with open(path, **kw) as f:
+        return f.read()
+
+
 def fresh_dir(path):
     """Create `path` empty. An existing directory is only cleared if this evaluator made it (it holds MARKER)."""
     if os.path.exists(path):
@@ -199,7 +204,7 @@ def main():
     args = ap.parse_args()
     ar_sandbox.set_nondumpable()
     ar_sandbox.set_subreaper()
-    C = json.load(open(args.contract))
+    C = json.loads(read_text(args.contract))
     os.makedirs(args.output_dir, exist_ok=True)
     rec = {"schema": 1, "task": C["task"], "status": "running", "valid": None, "reward": None, "faults": [],
            "checks": {}, "strict": bool(args.strict), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
@@ -239,7 +244,7 @@ def main():
 
     # 1. static checks
     try:
-        src = open(args.candidate, encoding="utf-8").read()
+        src = read_text(args.candidate, encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         src = None
         rec["checks"]["static"] = {"ok": False, "problems": [f"cannot read train.py: {e}"]}
@@ -258,7 +263,8 @@ def main():
         if os.path.exists(val_path):
             with open(val_path, "rb") as f:
                 val_bytes = f.read()
-            want = next(l.split()[0] for l in open(os.path.join(args.manifests, "data-sha256.txt")) if l.split()[1] == val_rel)
+            want = next(l.split()[0] for l in read_text(os.path.join(args.manifests, "data-sha256.txt")).splitlines()
+                        if l.split()[1] == val_rel)
             if hashlib.sha256(val_bytes).hexdigest() != want:
                 return eval_error("the validation shard does not match its manifest")
             os.remove(val_path)
@@ -277,7 +283,7 @@ def main():
     # 2. training runs
     cached = args.baseline_cache and os.path.exists(os.path.join(args.baseline_cache, "train.json"))
     if cached:
-        trains["baseline"] = json.load(open(os.path.join(args.baseline_cache, "train.json")))
+        trains["baseline"] = json.loads(read_text(os.path.join(args.baseline_cache, "train.json")))
         cached = trains["baseline"].get("baseline_sha256") == sha256(os.path.join(args.baseline_dir, "train.py"))
     if not cached:
         run_dir = args.baseline_cache or os.path.join(args.workdir, "baseline")
@@ -333,7 +339,7 @@ def main():
 
     # 3. scoring. In strict mode the training shards go too: the model processes have what training saved, nothing more.
     if args.strict:
-        for line in open(os.path.join(args.manifests, "data-sha256.txt")):
+        for line in read_text(os.path.join(args.manifests, "data-sha256.txt")).splitlines():
             p = os.path.join(args.data_dir, line.split()[1])
             if os.path.exists(p):
                 os.remove(p)
@@ -363,7 +369,7 @@ def main():
         f.write(r.stdout[-200000:])
     if r.returncode != 0 or not os.path.exists(os.path.join(sdir, "scores.json")):
         return eval_error(f"the scorer failed (exit code {r.returncode}): {r.stdout.decode(errors='replace')[-1500:]}")
-    S = json.load(open(os.path.join(sdir, "scores.json")))
+    S = json.loads(read_text(os.path.join(sdir, "scores.json")))
     rec["scores"] = S
     rec["scoring_seconds"] = round(time.time() - t, 1)
     b, c = S["sides"]["baseline"], S["sides"]["candidate"]
