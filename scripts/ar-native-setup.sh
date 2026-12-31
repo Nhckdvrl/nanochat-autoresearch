@@ -36,6 +36,10 @@ echo "$TRAIN_SHA  $PREFIX/baseline/train.py" | sha256sum -c -
 echo "$PREPARE_SHA  $PREFIX/baseline/prepare.py" | sha256sum -c -
 ( cd "$PREFIX/baseline" && UV_PROJECT_ENVIRONMENT="$PREFIX/venv" uv sync --frozen )
 "$PREFIX/venv/bin/python" -c "import sys, torch; assert sys.version.split()[0] == '3.10.20', sys.version; print(sys.version.split()[0], 'torch', torch.__version__)"
+# The environment's bytecode, compiled once as the image does: the evaluator's runs cannot write into the environment
+# (Landlock), and without it every run would compile torch's sources again at start, which costs training steps.
+"$PREFIX/venv/bin/python" -m compileall -q -j 0 "$PREFIX/venv/lib" \
+  "$("$PREFIX/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')" > /dev/null || true
 PATH="$PREFIX/venv/bin:$PATH" AR_MANIFESTS="$REPO/manifests" AR_PREPARE_DIR="$PREFIX/baseline" \
   bash "$REPO/scripts/ar-prepare-data.sh"
 echo "ar-native-setup: baseline and environment under $PREFIX, data and tokenizer in $HOME/.cache/autoresearch"

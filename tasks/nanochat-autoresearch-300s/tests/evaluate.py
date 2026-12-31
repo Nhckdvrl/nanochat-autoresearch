@@ -324,8 +324,12 @@ def main():
         # The Python environment and the data first, so a file put there is among the 50 listed; /sys is left out (read-only
         # in a container, made by the kernel: every file in it is new when the container starts); the container runtime
         # itself adds a few files to /etc at start (hosts, hostname, resolv.conf, mtab).
-        since, changed, by_root = ar_sandbox.container_start(), [], {}
+        since, changed, by_root, scanned = ar_sandbox.container_start(), [], {}, []
         for root in ar_sandbox.python_dirs(args.python) + data_dirs(args) + [d for d in ar_sandbox.SYSTEM_DIRS if d != "/sys"]:
+            real = os.path.realpath(root)  # /bin is usr/bin in a merged-/usr image: scan each directory once
+            if any(real == s or real.startswith(s.rstrip("/") + "/") for s in scanned):
+                continue
+            scanned.append(real)
             new = [f for f in ar_sandbox.new_files([root], since) if f not in changed]
             if new:
                 by_root[root] = len(new)

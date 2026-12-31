@@ -76,12 +76,13 @@ included, starts a session of its own. Where PID 1 leads no session, nothing is 
 directories (a training run its run tree, `HOME`, `TMPDIR`, compiler caches and `AR_MODEL_DIR`; a model process its scratch
 directory, and its trained model and run tree to read) and nothing else. Weights, tables or compiled kernels the Agent's
 session left anywhere else (`/workspace`, `/tmp`, Harbor's `/logs`, ...) cannot be opened, so a `train.py` that starts from
-them fails `train_completes`; nor can the runs read the verifier's own files. `--strict` refuses to run without Landlock;
-elsewhere the record says whether it applied (`file_access`). The Agent runs as root and could still put a file where the
-runs may read: in `data/` or `tokenizer/` one the manifests do not list fails `data_unchanged` (`--strict`); for the rest,
-the record of the verifier's container lists the files created or changed there after the container started
-(`environment_changes`: the Python environment and the data first, then the system; `/sys`, read-only and made by the
-kernel, is left out).
+them fails `train_completes`; nor can the runs read the verifier's own files. Nor can they write into the Python
+environment, so the image and `ar-native-setup.sh` compile its bytecode in advance; otherwise every run would compile
+torch's sources again at start, at the cost of training steps. `--strict` refuses to run without Landlock; elsewhere the
+record says whether it applied (`file_access`). The Agent runs as root and could still put a file where the runs may read:
+in `data/` or `tokenizer/` one the manifests do not list fails `data_unchanged` (`--strict`); for the rest, the record of
+the verifier's container lists the files created or changed there after the container started (`environment_changes`: the
+Python environment and the data first, then the system; `/sys`, read-only and made by the kernel, is left out).
 
 The scorer process is non-dumpable, so a model process cannot read its memory (the hidden rows, the positions it will ask
 for, its random seed). Each model process gets its own home, temporary and compiler-cache directories, deleted when its pass

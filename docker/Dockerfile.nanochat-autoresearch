@@ -48,6 +48,10 @@ RUN echo "${PATCH_SHA256}  /tmp/baseline.patch" | sha256sum -c - \
 # The exact environment of the upstream uv.lock, on uv's CPython 3.10.20 (it has the C headers Triton builds against)
 RUN cd /opt/baseline && uv sync --frozen \
  && /opt/venv/bin/python -c "import os, sys, sysconfig; h = os.path.join(sysconfig.get_paths()['include'], 'Python.h'); assert sys.version.split()[0] == '3.10.20' and os.path.exists(h), (sys.version, h)"
+# Its bytecode, compiled once here: the evaluator's runs cannot write into the environment (Landlock), and without it every
+# run would compile torch's sources again at start, which costs training steps. (A file that does not compile stays source.)
+RUN /opt/venv/bin/python -m compileall -q -j 0 /opt/venv/lib \
+      "$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')" > /dev/null || true
 
 # The Agent's own check (`ar-eval`). The verifier uses the task's tests/ directory, copied in after the Agent's session.
 COPY scripts/ar-prepare-data.sh /opt/bin/ar-prepare-data
