@@ -8,7 +8,7 @@ set -uo pipefail
 mkdir -p /logs/verifier
 rm -f /logs/verifier/reward.txt /logs/verifier/reward.json /logs/verifier/autoresearch_metrics.json
 
-python3 -I /tests/evaluate.py \
+/usr/bin/python3 -I -B /tests/evaluate.py \
   --contract /tests/contract.json \
   --candidate /workspace/train.py \
   --workspace /workspace \

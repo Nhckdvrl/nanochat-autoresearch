@@ -18,7 +18,8 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
       git curl ca-certificates tar xz-utils patch build-essential procps python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# uv, pinned and checksum verified (the system python3 above only runs the stdlib-only evaluator)
+# uv, pinned and checksum verified (the system python3 above only runs the stdlib-only evaluator: test.sh and ar-eval
+# call /usr/bin/python3, outside the environment the measured runs use)
 ARG UV_VERSION=0.13.12
 ARG UV_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
 RUN mkdir -p /opt/bin \

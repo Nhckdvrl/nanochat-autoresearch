@@ -2,7 +2,7 @@
 # ar-eval: score /workspace/train.py as the verifier does, for the Agent's own use.
 # Differences from the verifier: the validation shard stays on disk (no --strict), and the baseline is trained once and
 # cached in /opt/ar-eval/baseline-run (the first call takes about 7 minutes longer). Results: /tmp/ar-eval/.
-exec python3 -I /opt/ar-eval/evaluate.py --contract /opt/ar-eval/contract.json --candidate /workspace/train.py \
+exec /usr/bin/python3 -I -B /opt/ar-eval/evaluate.py --contract /opt/ar-eval/contract.json --candidate /workspace/train.py \
   --workspace /workspace --baseline-dir /opt/baseline --python /opt/venv/bin/python \
   --data-dir /root/.cache/autoresearch --manifests /opt/ar-eval/manifests --hf-cache /root/.cache/autoresearch/hf-hub \
   --workdir /tmp/ar-eval-work --output-dir /tmp/ar-eval --baseline-cache /opt/ar-eval/baseline-run "$@"

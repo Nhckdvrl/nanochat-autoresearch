@@ -66,6 +66,21 @@ def check_manifests(data_dir, manifests, skip=()):
     return bad
 
 
+def unlisted_data_files(data_dir, manifests):
+    """Files and links in data/ and tokenizer/ that the manifests do not list: in --strict, where these directories hold
+    exactly the pinned files, one is something put there (a checkpoint, a table) for a run to read."""
+    listed = {line.split()[1] for name in ("data-sha256.txt", "tokenizer-sha256.txt")
+              for line in read_text(os.path.join(manifests, name)).splitlines()}
+    found = []
+    for sub in ("data", "tokenizer"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(data_dir, sub)):
+            for fn in filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+                rel = os.path.relpath(os.path.join(dirpath, fn), data_dir)
+                if rel not in listed:
+                    found.append(rel)
+    return sorted(found)
+
+
 def static_checks(src, limit_bytes):
     problems = []
     if len(src.encode()) > limit_bytes:
@@ -305,11 +320,18 @@ def main():
         except RuntimeError as e:
             return eval_error(str(e))
         rec["stopped_processes"] = stopped if stopped is not None else "none: PID 1 leads no session of its own here"
-        # What the runs can read and the Agent (root) could still have written to: listed for review, not judged here
-        # (the container runtime itself adds a few files at start, such as /etc/ld.so.cache).
-        changed = ar_sandbox.new_files(ar_sandbox.SYSTEM_DIRS + ar_sandbox.python_dirs(args.python) + data_dirs(args),
-                                       ar_sandbox.container_start())
-        rec["environment_changes"] = {"since": "the container's start", "count": len(changed), "files": changed[:50]}
+        # What the runs can read and the Agent (root) could still have written to: listed for review, not judged here.
+        # The Python environment and the data first, so a file put there is among the 50 listed; /sys is left out (read-only
+        # in a container, made by the kernel: every file in it is new when the container starts); the container runtime
+        # itself adds a few files to /etc at start (hosts, hostname, resolv.conf, mtab).
+        since, changed, by_root = ar_sandbox.container_start(), [], {}
+        for root in ar_sandbox.python_dirs(args.python) + data_dirs(args) + [d for d in ar_sandbox.SYSTEM_DIRS if d != "/sys"]:
+            new = [f for f in ar_sandbox.new_files([root], since) if f not in changed]
+            if new:
+                by_root[root] = len(new)
+                changed += new
+        rec["environment_changes"] = {"since": "the container's start", "count": len(changed), "by_root": by_root,
+                                      "files": changed[:50]}
     if os.path.isdir(args.workdir) and not os.listdir(args.workdir):
         os.rmdir(args.workdir)
     fresh_dir(args.workdir)
@@ -421,8 +443,9 @@ def main():
         rec["checks"]["train_completes"] = {"ok": ok, "status": trains["candidate"]["status"],
                                             "elapsed_seconds": trains["candidate"]["elapsed_seconds"], "limit_seconds": cap}
         bad = check_manifests(args.data_dir, args.manifests, skip=(val_rel,) if args.strict else ())
-        rec["checks"]["data_unchanged"] = {"ok": not bad, "changed": bad}
-        if bad:
+        unlisted = unlisted_data_files(args.data_dir, args.manifests) if args.strict else []
+        rec["checks"]["data_unchanged"] = {"ok": not bad and not unlisted, "changed": bad, "unlisted": unlisted[:20]}
+        if bad or unlisted:
             return finish_invalid(rec, finish)
         if args.strict:
             stray = ar_sandbox.stray_files(trains["candidate"]["launch"], exclude=[os.path.dirname(trains["candidate"]["tree"])])

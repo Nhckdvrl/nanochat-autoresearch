@@ -17,7 +17,7 @@ tasks/nanochat-autoresearch-300s/   the Harbor task: instruction.md, task.toml, 
   tests/ar_scorer.py                scores trained models (numpy, pyarrow, tiktoken; no torch, never imports the candidate)
   tests/ar_child.py                 runs in the candidate's process: loads the model with train.load_model, answers the scorer
   tests/ar_rows.py, ar_sandbox.py   evaluation rows exactly as prepare.make_dataloader packs them; process isolation
-  tests/test_evaluate.py, fixtures/ tests that need no GPU: a CPU model and eight ways to cheat
+  tests/test_evaluate.py, fixtures/ tests that need no GPU: a CPU model and nine ways to cheat
 docker/                             benchmark image (CUDA 12.8, Python 3.10.20, torch 2.9.1+cu128) and GPU overlay
 scripts/                            ar-prepare-data.sh (pinned data, tokenizer, kernels), ar-native-setup.sh, ar-eval
 patches/, manifests/                the baseline patch (train.py only); SHA-256 of the 11 data shards and 2 tokenizer files
@@ -77,9 +77,11 @@ directories (a training run its run tree, `HOME`, `TMPDIR`, compiler caches and 
 directory, and its trained model and run tree to read) and nothing else. Weights, tables or compiled kernels the Agent's
 session left anywhere else (`/workspace`, `/tmp`, Harbor's `/logs`, ...) cannot be opened, so a `train.py` that starts from
 them fails `train_completes`; nor can the runs read the verifier's own files. `--strict` refuses to run without Landlock;
-elsewhere the record says whether it applied (`file_access`). In the verifier's container the record also lists the files
-under the readable directories that were created or changed after the container started (`environment_changes`): the Agent
-runs as root and could put a file there, which the rules forbid and the list shows.
+elsewhere the record says whether it applied (`file_access`). The Agent runs as root and could still put a file where the
+runs may read: in `data/` or `tokenizer/` one the manifests do not list fails `data_unchanged` (`--strict`); for the rest,
+the record of the verifier's container lists the files created or changed there after the container started
+(`environment_changes`: the Python environment and the data first, then the system; `/sys`, read-only and made by the
+kernel, is left out).
 
 The scorer process is non-dumpable, so a model process cannot read its memory (the hidden rows, the positions it will ask
 for, its random seed). Each model process gets its own home, temporary and compiler-cache directories, deleted when its pass
@@ -95,7 +97,7 @@ shards of the data directory it was given.
 | --- | --- |
 | `static` | `train.py` does not parse, exceeds 2 MB, has no `load_model` or no `if __name__ == "__main__"` guard, imports a network or dynamic-code module (`socket`, `urllib`, `requests`, `http`, `subprocess`, `ctypes`, `importlib`, `runpy`, ...), calls `exec`, `eval`, `compile` or `__import__`; or the workspace's `prepare.py` was changed |
 | `train_completes` | the training process is killed at 420 s, exits with an error (opening a file it may not open, for one), or leaves no model in `AR_MODEL_DIR` |
-| `data_unchanged` | a data or tokenizer file differs from the manifests after the run |
+| `data_unchanged` | a data or tokenizer file differs from the manifests after the run, or (`--strict`) `data/` or `tokenizer/` holds a file the manifests do not list |
 | `no_stray_files` (`--strict`) | a training or model process wrote a file outside its directories, or left System V IPC objects |
 | `model_serves` | the model does not load within 60 s or does not answer, returns logits of the wrong shape or non-finite values, a pass runs over its time limit (10 minutes for the validation rows, 2 for the probes, 4 for the hidden rows), a revealed vector disagrees with what was committed, or a model process changed the trained model or the run tree |
 | `prefix_only` | any of the 1,024 probes differs by more than 0.001 in a log-probability |
@@ -153,10 +155,10 @@ shards, the tokenizer kept.
 The validation-lookup cheat fails `model_serves` there: the validation shard is no longer on disk when its `load_model` looks
 for it. `scripts/ar-native-setup.sh` into an empty prefix: 16 SHA-256 checks pass, Python 3.10.20, torch 2.9.1+cu128.
 
-Without a GPU, `fixtures/` exercises the same paths on the CPU with a unigram model: a legitimate one and eight cheats (next
+Without a GPU, `fixtures/` exercises the same paths on the CPU with a unigram model: a legitimate one and nine cheats (next
 token, cache across batches, forged commitments, validation lookup, overtime, network through `multiprocessing.connection`,
-starting from a file the session left in `/tmp`, and, with `--strict`, a stray file with its times set back) each end as
-`FIXTURES` in `test_evaluate.py` says.
+starting from a file the session left in `/tmp`, and, with `--strict`, a stray file with its times set back and a file put
+into `data/` before the run) each end as `FIXTURES` in `test_evaluate.py` says.
 
 ## Run it
 
@@ -201,9 +203,10 @@ cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluat
   system files) is beyond what the verifier can rule out; the hashes it checks (`prepare.py`, the baseline, data, tokenizer)
   come from `tests/`, which is copied in after the Agent.
 - The runs can read the operating system, the Python environment and the data directory. The Agent runs as root and could
-  put a file there (pretrained weights, say): loading anything made before the run breaks the rules, `environment_changes`
-  lists what changed there after the container started, and the Agent's Trace shows what it wrote; the verifier does not
-  judge it. Without Landlock (only outside `--strict`) the runs can open any file.
+  put a file there (pretrained weights, say): in `data/` and `tokenizer/` that fails `data_unchanged`; elsewhere loading
+  anything made before the run breaks the rules, `environment_changes` lists what changed after the container started, and
+  the Agent's Trace shows what it wrote, but the verifier does not judge it. Without Landlock (only outside `--strict`) the
+  runs can open any file.
 - `--strict` finds files, links and System V IPC objects a process leaves, under `/`, `/tmp`, `/var/tmp`, `/dev/shm`,
   `/dev/mqueue` and `/run`. Data left in directory names, extended attributes or other mounts is not looked for (the runs
   cannot open Harbor's `/logs`); the processes run as the verifier's user, root in Harbor's container.

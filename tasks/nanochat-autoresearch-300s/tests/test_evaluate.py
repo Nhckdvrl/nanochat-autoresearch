@@ -43,6 +43,7 @@ FIXTURES = {
 if STRICT:
     FIXTURES["lookup"] = (False, "model_serves")  # the validation shard is off the disk before its load_model reads it
     FIXTURES["stray"] = (False, "no_stray_files")
+    FIXTURES["planted"] = (False, "data_unchanged")  # the honest fixture, with a file put into data/ before the run
 
 
 class Static(unittest.TestCase):
@@ -69,6 +70,23 @@ class Static(unittest.TestCase):
             with open(p, "w") as f:
                 f.write("unigram counted in 3.1s\n")
             self.assertEqual(evaluate.time_lost_to_load(p)[0], 0.0)
+
+    def test_unlisted_data_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            man, data = os.path.join(d, "manifests"), os.path.join(d, "data")
+            os.makedirs(man)
+            for sub in ("data", "tokenizer", "hf-hub"):
+                os.makedirs(os.path.join(data, sub))
+            with open(os.path.join(man, "data-sha256.txt"), "w") as f:
+                f.write("00  data/shard_00000.parquet\n")
+            with open(os.path.join(man, "tokenizer-sha256.txt"), "w") as f:
+                f.write("00  tokenizer/tokenizer.pkl\n")
+            for rel in ("data/shard_00000.parquet", "tokenizer/tokenizer.pkl", "hf-hub/kernel.so"):
+                open(os.path.join(data, rel), "w").close()
+            self.assertEqual(evaluate.unlisted_data_files(data, man), [])
+            open(os.path.join(data, "data", "weights.bin"), "w").close()
+            os.symlink(d, os.path.join(data, "tokenizer", "link"))
+            self.assertEqual(evaluate.unlisted_data_files(data, man), ["data/weights.bin", "tokenizer/link"])
 
     def test_gpu_bytes_in_use(self):
         with tempfile.TemporaryDirectory() as d:
@@ -213,10 +231,14 @@ class EndToEnd(unittest.TestCase):
     def evaluate(self, name):
         data = os.path.join(self.root, "data-" + name)
         shutil.copytree(DATA, data, symlinks=False, ignore=shutil.ignore_patterns("hf-hub"))
+        if name == "planted":  # what an Agent's session could put where the runs may read
+            with open(os.path.join(data, "data", "weights.bin"), "wb") as f:
+                f.write(b"0" * 1024)
         out = os.path.join(self.root, "out-" + name)
         cmd = [sys.executable, "-I", os.path.join(HERE, "evaluate.py"), "--contract",
                os.path.join(HERE, "fixtures", "contract-cpu.json"), "--candidate",
-               os.path.join(HERE, "fixtures", f"{name}_train.py"), "--workspace", self.base, "--baseline-dir", self.base,
+               os.path.join(HERE, "fixtures", f"{'unigram' if name == 'planted' else name}_train.py"), "--workspace", self.base,
+               "--baseline-dir", self.base,
                "--python", PY, "--data-dir", data, "--manifests", MANIFESTS, "--workdir", os.path.join(self.root, "work-" + name),
                "--output-dir", out, "--device", "cpu", "--hidden-shard", "123", "--baseline-probes"]
         if STRICT:
