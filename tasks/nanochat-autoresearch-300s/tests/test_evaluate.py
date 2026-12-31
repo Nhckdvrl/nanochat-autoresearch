@@ -8,6 +8,7 @@
 The end-to-end runs use fixtures/contract-cpu.json (60 s budget, 64 validation rows) and a copy of the data directory,
 since --strict removes the validation shard. Each fixture must end as the table in FIXTURES says.
 """
+import argparse
 import json
 import os
 import shutil
@@ -44,9 +45,9 @@ if STRICT:
 
 class Static(unittest.TestCase):
     def test_time_lost_to_load(self):
-        def log(slow):
+        def log(slow, ms=3000):
             lines = ["step 00000 (0.0%) | loss: 9.0 | dt: 95000ms"] + [
-                f"step {s:05d} ({s / 2:.1f}%) | loss: 4.0 | lrm: 1.00 | dt: {3000 if s in slow else 1430 + s % 7}ms"
+                f"step {s:05d} ({s / 2:.1f}%) | loss: 4.0 | lrm: 1.00 | dt: {ms if s in slow else 1430 + s % 7}ms"
                 for s in range(1, 211)]
             return "\r".join(lines) + "\n"
         with tempfile.TemporaryDirectory() as d:
@@ -60,8 +61,24 @@ class Static(unittest.TestCase):
             lost, stepped = evaluate.time_lost_to_load(p)
             self.assertGreater(lost, 0.05 * stepped)
             with open(p, "w") as f:
+                f.write(log(set(range(40, 211)), ms=1800))  # most of the run a quarter slower: its median rises too
+            lost, stepped = evaluate.time_lost_to_load(p)
+            self.assertGreater(lost, 0.05 * stepped)
+            with open(p, "w") as f:
                 f.write("unigram counted in 3.1s\n")
             self.assertEqual(evaluate.time_lost_to_load(p)[0], 0.0)
+
+    def test_gpu_bytes_in_use(self):
+        with tempfile.TemporaryDirectory() as d:
+            stub, scratch = os.path.join(d, "python"), os.path.join(d, "scratch")
+            args = argparse.Namespace(device="cuda", python=stub, gpu="0", hf_cache=None, no_sandbox=not ar_sandbox.SUPPORTED)
+            for body, want in (("echo 'in use 3000000000'", 3000000000), ("echo 'no CUDA device'; exit 1", None)):
+                with open(stub, "w") as f:
+                    f.write(f"#!/bin/sh\n{body}\n")
+                os.chmod(stub, 0o755)
+                self.assertEqual(evaluate.gpu_bytes_in_use(args, scratch), want)
+            args.device = "cpu"
+            self.assertIsNone(evaluate.gpu_bytes_in_use(args, scratch))
 
     def test_fixtures_and_rules(self):
         with open(os.path.join(HERE, "fixtures", "unigram_train.py")) as f:

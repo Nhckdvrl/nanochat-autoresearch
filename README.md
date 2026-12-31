@@ -39,11 +39,11 @@ patches/, manifests/                the baseline patch (train.py only); SHA-256 
 logits `[B, T, 8192]`.
 
 **The budget.** Upstream gives 5 minutes of training time and leaves out startup and compilation, measured by `train.py`
-itself. An evaluator outside the process cannot tell training from compilation, so the budget here is the whole process:
-420 s from launch to exit, with empty Inductor and Triton caches, killed at the limit. The baseline stops 10 s before its
+itself. An evaluator outside the process cannot tell training from compilation, so the budget here is the whole process: 420
+s from launch to exit, with empty Inductor and Triton caches, killed at the limit. The baseline stops 10 s before its
 deadline and stretches its schedule over the time left after its first 11 steps. On the reference GPU it compiles for about
-95 s and trains for about 285 s (about 210 optimizer steps), close to the 5 minutes upstream intends. Compiling more, precomputing tables, or any other work now costs
-training time, which is part of what a candidate optimizes.
+95 s and trains for about 285 s (about 210 optimizer steps), close to the 5 minutes upstream intends. Compiling more,
+precomputing tables, or any other work now costs training time, which is part of what a candidate optimizes.
 
 ## How a candidate is checked and scored
 
@@ -95,11 +95,13 @@ shards of the data directory it was given.
 `0.5 + Δ / 0.24`, clipped to [0, 1]: 0.5 for the baseline's own quality, 1.0 for an improvement of 0.12 or more, about what
 ERNIE Evolve reports over upstream's baseline (0.998 to 0.876, on other GPUs).
 
-**Evaluation errors:** when the baseline does not train or cannot be scored, its training loses more than 5 % of its step
-time to load from elsewhere (`baseline_lost_fraction`: its steps from step 11 on take longer in total than their median step
-time gives, as when another job shares the GPU), the data do not match the manifests, the hidden shard cannot be fetched, or
-the evaluator itself fails, no reward file is written: `autoresearch_metrics.json` says
-`status: evaluation_error` with the fault, and Harbor reports the trial as failed rather than scoring the candidate 0.
+**Evaluation errors:** when the GPU has more than 2 GiB in use before a training run (`gpu_busy_gib`, counting the 0.6 GB of
+the check's own process: another process is on the GPU), the baseline does not train or cannot be scored, its training loses
+more than 5 % of its step time to load from elsewhere (`baseline_lost_fraction`: its steps from step 11 on take longer in
+total than the step time of their fastest tenth gives, as when another job shares the GPU), the data do not match the
+manifests, the hidden shard cannot be fetched, or the evaluator itself fails, no reward file is written:
+`autoresearch_metrics.json` says `status: evaluation_error` with the fault, and Harbor reports the trial as failed rather
+than scoring the candidate 0.
 
 ## Calibration
 
@@ -129,9 +131,10 @@ legitimate models are bitwise identical (limit 0.001); the hidden/val ratio of l
 (limit 0.005, the validation-trained model 0.0487). The same code against itself differs by up to 0.0021 in `val_bpb`,
 mostly from a few optimizer steps more or less under shared load: `better_than_noise` needs an improvement above 0.003.
 
-**Step times.** In every training run above, the steps from step 11 on took within 1.6 % of what their median step time
-gives (the baselines within 0.4 %). A baseline that shared its GPU with another job for about two minutes lost 46.6 s of
-271 s (17 %); that is now an evaluation error.
+**Step times.** In six baseline runs on this GPU (four without `--strict`, two with), the steps from step 11 on took 0.6 %
+to 2.2 % longer in total than the step time of their fastest tenth gives. A baseline that shared its GPU with other jobs for
+most of its run lost 66.8 s of 275.1 s (24 %; against its median, which the slowdown itself raised, 20.4 s); that is an
+evaluation error.
 
 **`--strict` on the GPU host** (a copy of the data directory; `AR_STRICT_ROOTS` = the run's own directories, `/dev/shm` and
 `/dev/mqueue`; two runs at once): full attention against the baseline is valid, reward 0.771 (1.1414 / 1.0763 after 211 and
@@ -165,13 +168,14 @@ python3 tasks/nanochat-autoresearch-300s/tests/evaluate.py --contract tasks/nano
   --data-dir $HOME/.cache/autoresearch --manifests manifests --workdir <scratch> --output-dir <results> --gpu 0
 ```
 
-`<tree>` holds the `train.py` to evaluate and its `prepare.py`, which must be the pinned one; to reproduce the baseline, use a
-copy of `<prefix>/baseline`. `--workdir` must be new, empty or an earlier work directory of the evaluator. Without `--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC
-objects are looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`. To try `--strict` on a
-shared host, give it a copy of the data directory (it removes the shards from it); run as a user other than root it counts
-only that user's files and IPC objects, and `AR_STRICT_ROOTS=<directories>` (colon-separated) limits where it looks.
-Tests that need no GPU: `cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluate` (the end-to-end
-part with the CPU fixtures needs the environment variables its docstring names).
+`<tree>` holds the `train.py` to evaluate and its `prepare.py`, which must be the pinned one; to reproduce the baseline, use
+a copy of `<prefix>/baseline`. `--workdir` must be new, empty or an earlier work directory of the evaluator. Without
+`--strict` the data stay on disk (a model process could read them while it is scored) and no stray files or IPC objects are
+looked for; everything else is the same. The verifier's `test.sh` always uses `--strict`. To try `--strict` on a shared
+host, give it a copy of the data directory (it removes the shards from it); run as a user other than root it counts only
+that user's files and IPC objects, and `AR_STRICT_ROOTS=<directories>` (colon-separated) limits where it looks. Tests that
+need no GPU: `cd tasks/nanochat-autoresearch-300s/tests && python3 -m unittest -v test_evaluate` (the end-to-end part with
+the CPU fixtures needs the environment variables its docstring names).
 
 ## Limits
 

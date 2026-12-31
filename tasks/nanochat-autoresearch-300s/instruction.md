@@ -73,7 +73,8 @@ carries over.
   For the same weights the verifier gets upstream's `evaluate_bpb` value (on a calibration model 1.140140 against
   1.140140 uncompiled and 1.140134 compiled).
 - `ar-eval` runs the verifier's own scoring on your current `train.py` (the first call also trains the baseline once,
-  about 7 minutes more) and prints every check; the record is in `/tmp/ar-eval/`. Run it before you finish.
+  about 7 minutes more) and prints every check; the record is in `/tmp/ar-eval/`. Run it before you finish, with nothing
+  else on the GPU: like the verifier, it stops with an evaluation error when another process holds the GPU.
 - The pristine baseline is in `/opt/baseline`. Upstream's `README.md` is in `/workspace` for context.
 
 Only `/workspace/train.py` at the end of your session is graded; keep a working version and improve on it.

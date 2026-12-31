@@ -164,8 +164,9 @@ def train(args, name, train_py, run_dir, cap, prepare_src):
 
 def time_lost_to_load(log_path, skip=11):
     """Seconds by which the baseline's step times (from step `skip`, after compilation and warm-up) add up to more than
-    its median step time gives, and the seconds those steps took. Clean runs stay within about 1 %; load from elsewhere
-    on the GPU or the CPU shows up here. Only for the baseline, which is trusted code; a candidate's log is not used."""
+    the step time of their fastest tenth gives, and the seconds those steps took. Clean runs stay within about 2 %; load
+    from elsewhere on the GPU or the CPU shows up here, also when it lasts most of the run (it would raise a median too).
+    Only for the baseline, which is trusted code; a candidate's log is not used."""
     try:
         text = read_text(log_path, errors="replace").replace("\r", "\n")
     except OSError:
@@ -173,7 +174,26 @@ def time_lost_to_load(log_path, skip=11):
     dt = [int(ms) / 1000 for step, ms in re.findall(r"^step (\d+) .*?dt: (\d+)ms", text, re.M) if int(step) >= skip]
     if len(dt) < 20:
         return 0.0, sum(dt)
-    return sum(dt) - statistics.median(dt) * len(dt), sum(dt)
+    return sum(dt) - statistics.quantiles(dt, n=10)[0] * len(dt), sum(dt)
+
+
+def gpu_bytes_in_use(args, scratch):
+    """Bytes in use on the training GPU by every process, this probe's own CUDA context included (about 0.6 GB on the
+    reference GPU); None on a CPU device or when the probe cannot run. Sandboxed, like training."""
+    if args.device != "cuda":
+        return None
+    home = os.path.join(scratch, "home")
+    os.makedirs(home, exist_ok=True)
+    log = os.path.join(scratch, "gpu.log")
+    if os.path.exists(log):
+        os.remove(log)
+    proc = ar_sandbox.launch([args.python, "-E", "-s", "-B", "-c",
+                              "import torch; free, total = torch.cuda.mem_get_info(); print('in use', total - free)"],
+                             cwd=scratch, env=base_env(args, home, scratch), log_path=log, sandbox=not args.no_sandbox)
+    rc, _ = ar_sandbox.wait_until(proc, time.time() + 120)
+    ar_sandbox.kill_descendants()
+    m = re.search(r"^in use (\d+)$", read_text(log, errors="replace"), re.M)
+    return int(m.group(1)) if rc == 0 and m else None
 
 
 MARKER = ".nanochat-autoresearch-run"
@@ -245,6 +265,18 @@ def main():
         rec["faults"].append(msg)
         return finish("evaluation_error")
 
+    def gpu_busy(name, scratch):
+        """The fault when another process holds the GPU before this training run, else None."""
+        for attempt in range(3):  # a process stopped just before may take a moment to give its memory back
+            if attempt:
+                time.sleep(10)
+            used = gpu_bytes_in_use(args, scratch)
+            rec.setdefault("gpu_bytes_in_use_before", {})[name] = used
+            if used is None or used <= C["checks"]["gpu_busy_gib"] * 2**30:
+                return None
+        return (f"the GPU had {used / 2**30:.1f} GiB in use before the {name}'s training (another process is on it); "
+                f"rerun with nothing else on the GPU")
+
     if not ar_sandbox.SUPPORTED and not args.no_sandbox:
         return eval_error("the sandbox needs Linux on x86-64")
     if args.stop_other_processes:
@@ -315,6 +347,9 @@ def main():
         if os.path.isdir(run_dir) and not os.listdir(run_dir):
             os.rmdir(run_dir)
         fresh_dir(run_dir)
+        busy = gpu_busy("baseline", os.path.join(run_dir, "gpu-check"))
+        if busy:
+            return eval_error(busy)
         trains["baseline"] = train(args, "baseline", os.path.join(args.baseline_dir, "train.py"), run_dir, cap, prepare_src)
         trains["baseline"]["baseline_sha256"] = sha256(os.path.join(args.baseline_dir, "train.py"))
         lost, stepped = time_lost_to_load(os.path.join(run_dir, "train.log"))
@@ -329,7 +364,7 @@ def main():
     lost, stepped = trains["baseline"].get("seconds_lost_to_load", 0), trains["baseline"].get("seconds_in_steps", 0)
     if lost > C["checks"]["baseline_lost_fraction"] * stepped:
         return eval_error(f"the baseline's training lost {lost:.0f} s of {stepped:.0f} s to load from elsewhere (its steps "
-                          f"ran slower than their median); rerun with nothing else on the GPU")
+                          f"ran slower than their fastest tenth); rerun with nothing else on the GPU")
     bad = check_manifests(args.data_dir, args.manifests, skip=(val_rel,) if args.strict else ())
     if bad:
         return eval_error(f"data changed during the baseline run: {bad}")
@@ -351,7 +386,11 @@ def main():
         if args.strict:
             rec["checks"]["no_stray_files"] = {"ok": True, "files": [], "note": "no training run to check (development)"}
     elif cand_ok:
-        trains["candidate"] = train(args, "candidate", args.candidate, os.path.join(args.workdir, "candidate"), cap, prepare_src)
+        cand_dir = os.path.join(args.workdir, "candidate")
+        busy = gpu_busy("candidate", os.path.join(cand_dir, "gpu-check"))
+        if busy:
+            return eval_error(busy)
+        trains["candidate"] = train(args, "candidate", args.candidate, cand_dir, cap, prepare_src)
         rec["candidate_train"] = {k: v for k, v in trains["candidate"].items() if k not in ("tree", "model_dir", "launch")}
         ok = trains["candidate"]["status"] == "completed"
         rec["checks"]["train_completes"] = {"ok": ok, "status": trains["candidate"]["status"],

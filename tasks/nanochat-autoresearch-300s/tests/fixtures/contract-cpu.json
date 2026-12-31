@@ -47,7 +47,8 @@
  },
  "checks": {
   "gap_tol": 0.005,
-  "baseline_lost_fraction": 0.05
+  "baseline_lost_fraction": 0.05,
+  "gpu_busy_gib": 2
  },
  "scoring": {
   "delta_for_full_reward": 0.05,
